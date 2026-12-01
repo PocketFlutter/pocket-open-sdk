@@ -326,10 +326,18 @@ final class PocketSignedPlatformCatalog {
 
   Future<PocketPlatformCatalog> verify({
     required PocketTrustPolicy policy,
+    String? expectedEnv,
+    String? expectedChannel,
     DateTime? now,
   }) async {
     final nowSeconds =
         (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
+    final normalizedEnv = expectedEnv == null
+        ? null
+        : _policyToken(expectedEnv, 'expectedEnv');
+    final normalizedChannel = expectedChannel == null
+        ? null
+        : _policyToken(expectedChannel, 'expectedChannel');
     catalog.validate();
 
     if (policy.schemaVersion != 1) {
@@ -421,6 +429,18 @@ final class PocketSignedPlatformCatalog {
       );
     }
     for (final entry in catalog.applications) {
+      if (normalizedEnv != null && entry.env != normalizedEnv) {
+        throw PocketTrustException(
+          'platform catalog entry ${entry.appId} env "${entry.env}" does not match expected env "$normalizedEnv"',
+          code: 'platform_catalog_conflict',
+        );
+      }
+      if (normalizedChannel != null && entry.channel != normalizedChannel) {
+        throw PocketTrustException(
+          'platform catalog entry ${entry.appId} channel "${entry.channel}" does not match expected channel "$normalizedChannel"',
+          code: 'platform_catalog_conflict',
+        );
+      }
       if (policy.revokedPackages.contains(entry.packageDigest.toLowerCase())) {
         throw PocketTrustException(
           'platform catalog entry ${entry.appId} package digest is revoked',
@@ -447,10 +467,17 @@ final class PocketPlatformCatalogStore {
 
   Future<PocketPlatformCatalog> install(
     PocketSignedPlatformCatalog signed,
-    PocketTrustPolicy policy,
-  ) {
+    PocketTrustPolicy policy, {
+    String? expectedEnv,
+    String? expectedChannel,
+  }) {
     return _withStateLock(() async {
-      final verified = await signed.verify(policy: policy, now: _clock());
+      final verified = await signed.verify(
+        policy: policy,
+        expectedEnv: expectedEnv,
+        expectedChannel: expectedChannel,
+        now: _clock(),
+      );
       final existing = await _readState();
       if (existing != null && existing.hasCatalog) {
         if (verified.epoch < existing.epoch) {
@@ -693,6 +720,20 @@ String _token(Object? value, String field) {
     );
   }
   return text;
+}
+
+String _policyToken(String value, String field) {
+  if (value.isEmpty ||
+      value.trim() != value ||
+      value.contains('/') ||
+      value.contains('\\') ||
+      value.contains('\u0000')) {
+    throw PocketTrustException(
+      '$field contains an invalid policy token',
+      code: 'platform_catalog_conflict',
+    );
+  }
+  return value;
 }
 
 String _digest(Object? value, String field) {

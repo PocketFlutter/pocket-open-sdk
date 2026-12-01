@@ -19,6 +19,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
     this.platformTrust,
     this.platformCatalogStore,
     this.platformCatalogBaseUrlAllowHttp = false,
+    this.platformEnv = 'prod',
+    this.platformChannel = 'stable',
     this.approveSystemUI,
     this.approveApplication,
     this.appBuilder,
@@ -60,6 +62,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
     PocketTrustPolicy Function()? platformTrust,
     PocketPlatformCatalogStore? platformCatalogStore,
     bool platformCatalogBaseUrlAllowHttp = false,
+    String platformEnv = 'prod',
+    String platformChannel = 'stable',
     PocketSystemHostSystemUIApprover? approveSystemUI,
     PocketSystemHostApplicationApprover? approveApplication,
     PocketSystemHostAppBuilder? appBuilder,
@@ -123,6 +127,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
       platformTrust: platformTrust,
       platformCatalogStore: platformCatalogStore,
       platformCatalogBaseUrlAllowHttp: platformCatalogBaseUrlAllowHttp,
+      platformEnv: platformEnv,
+      platformChannel: platformChannel,
       approveSystemUI: approveSystemUI,
       approveApplication: approveApplication,
       appBuilder: appBuilder,
@@ -156,6 +162,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
     PocketTrustPolicy Function()? platformTrust,
     PocketPlatformCatalogStore? platformCatalogStore,
     bool platformCatalogBaseUrlAllowHttp = false,
+    String platformEnv = 'prod',
+    String platformChannel = 'stable',
     PocketSystemHostSystemUIApprover? approveSystemUI,
     PocketSystemHostApplicationApprover? approveApplication,
     PocketSystemHostAppBuilder? appBuilder,
@@ -184,6 +192,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
        platformTrust = platformTrust,
        platformCatalogStore = platformCatalogStore,
        platformCatalogBaseUrlAllowHttp = platformCatalogBaseUrlAllowHttp,
+       platformEnv = platformEnv,
+       platformChannel = platformChannel,
        approveSystemUI = approveSystemUI,
        approveApplication = approveApplication,
        appBuilder = appBuilder,
@@ -220,6 +230,8 @@ final class PocketSystemHostApplication extends StatefulWidget {
   final PocketTrustPolicy Function()? platformTrust;
   final PocketPlatformCatalogStore? platformCatalogStore;
   final bool platformCatalogBaseUrlAllowHttp;
+  final String platformEnv;
+  final String platformChannel;
   final PocketSystemHostSystemUIApprover? approveSystemUI;
   final PocketSystemHostApplicationApprover? approveApplication;
   final PocketSystemHostAppBuilder? appBuilder;
@@ -530,6 +542,8 @@ final class _PocketSystemHostApplicationState
                     platformCatalogStore: widget.platformCatalogStore,
                     platformCatalogBaseUrlAllowHttp:
                         widget.platformCatalogBaseUrlAllowHttp,
+                    platformEnv: widget.platformEnv,
+                    platformChannel: widget.platformChannel,
                     onClose: widget.onExit,
                     onCloseWithResult: widget.onCloseWithResult,
                     initialLaunch: widget.initialLaunch,
@@ -550,6 +564,8 @@ final class _PocketSystemHostApplicationState
                     platformCatalogStore: widget.platformCatalogStore,
                     platformCatalogBaseUrlAllowHttp:
                         widget.platformCatalogBaseUrlAllowHttp,
+                    platformEnv: widget.platformEnv,
+                    platformChannel: widget.platformChannel,
                     onClose: _exitRemote,
                     onCloseWithResult: widget.onCloseWithResult,
                     initialLaunch: widget.initialLaunch,

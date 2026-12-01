@@ -157,6 +157,9 @@ extension _PocketSystemHostOpenPlatform on _PocketSystemHostState {
         !_isTrustedApp(targetAppId)) {
       return false;
     }
+    if (_evictIfPlatformPermitExpired(instance)) {
+      return false;
+    }
     if (_isPlatformAppId(targetAppId)) {
       final appConfig = _platformApplications[targetAppId];
       final entry = _platformCatalogEntries[targetAppId];

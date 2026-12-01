@@ -19,6 +19,13 @@ extension _PocketSystemHostMedia on _PocketSystemHostState {
         ),
       );
     }
+    if (!source.isSystemUI) {
+      try {
+        _ensureActivePlatformInstancePermit(source);
+      } on PocketCapabilityException catch (error) {
+        return Future<Object?>.error(error);
+      }
+    }
     if (_pendingRequests.length >= _maxPendingPlatformRequests) {
       return Future<Object?>.error(
         const PocketCapabilityException(
@@ -130,6 +137,7 @@ extension _PocketSystemHostMedia on _PocketSystemHostState {
         'Image request belongs to an expired child runtime generation',
       );
     }
+    _ensureActivePlatformInstancePermit(source);
   }
 
   Future<Map<String, Object?>> _captureGuestImage(
@@ -501,6 +509,13 @@ extension _PocketSystemHostMedia on _PocketSystemHostState {
         'untrusted_app',
         'Storage target is outside the trusted host app map',
       );
+    }
+    if (_isPlatformAppId(appId)) {
+      for (final instance in _applications.values.toList(growable: false)) {
+        if (_isCurrent(instance) && instance.appId == appId) {
+          _ensureActivePlatformInstancePermit(instance);
+        }
+      }
     }
     return appId;
   }

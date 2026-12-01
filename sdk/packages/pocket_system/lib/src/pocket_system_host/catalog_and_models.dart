@@ -64,6 +64,7 @@ const List<String> _systemRequestCapabilities = <String>[
   'system.runtime.configure',
   'system.runtime.create',
   'system.runtime.prepareOpen',
+  'system.runtime.renewPermit',
   'system.runtime.revoke',
   'system.runtime.appUpdateStatus',
   'system.runtime.appUpdatePrepare',

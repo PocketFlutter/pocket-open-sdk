@@ -32,6 +32,10 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
       'system.runtime.configure' => _configure(params, ownerGeneration),
       'system.runtime.create' => _create(params, ownerGeneration),
       'system.runtime.prepareOpen' => _prepareOpen(params, ownerGeneration),
+      'system.runtime.renewPermit' => _renewPlatformAppPermit(
+        params,
+        ownerGeneration,
+      ),
       'system.runtime.revoke' => _revokePlatformRelease(
         params,
         ownerGeneration,
@@ -188,10 +192,7 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
           const <Map<String, dynamic>>[],
         );
       }
-      return <String, Object?>{
-        'systemInstanceId': _systemInstanceId,
-        'generation': _systemUIInstance.session.generation,
-      };
+      return _configuredSystemHandshake();
     }
     final inFlight = _configurationFutureGeneration == ownerGeneration
         ? _configurationFuture
@@ -210,10 +211,7 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
           const <Map<String, dynamic>>[],
         );
       }
-      return <String, Object?>{
-        'systemInstanceId': _systemInstanceId,
-        'generation': _systemUIInstance.session.generation,
-      };
+      return _configuredSystemHandshake();
     }
 
     final future = _configureStorage(grants, signature, ownerGeneration);
@@ -233,10 +231,7 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
         const <Map<String, dynamic>>[],
       );
     }
-    return <String, Object?>{
-      'systemInstanceId': _systemInstanceId,
-      'generation': _systemUIInstance.session.generation,
-    };
+    return _configuredSystemHandshake();
   }
 
   Future<void> _prepareSystemUIGeneration(
@@ -570,7 +565,11 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
     final prepareForOpen = params['prepareForOpen'] == true;
     final cacheFirst = params['cacheFirst'] == true;
     final initialEvents = _parseInitialEvents(params['initialEvents']);
-    await _admitPlatformAppLaunch(appId, params, ownerGeneration);
+    final admittedPermit = await _admitPlatformAppLaunch(
+      appId,
+      params,
+      ownerGeneration,
+    );
     final trustedConfig = _trustedApplicationFor(appId);
     if (trustedConfig == null) {
       throw PocketCapabilityException(
@@ -667,7 +666,13 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
         prepareForOpen: prepareForOpen,
         cacheFirst: cacheFirst,
       );
+      await _ensurePostMountPermitValid(
+        instance,
+        admittedPermit,
+        ownerGeneration,
+      );
       _verifyMountedPlatformPackage(instance);
+      _bindAdmittedLaunchPermit(instance, admittedPermit);
       if (!_isCurrent(instance) ||
           ownerGeneration != _systemUIGeneration ||
           instance.ownerGeneration != _systemUIGeneration) {

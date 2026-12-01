@@ -442,12 +442,14 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
         'phase': 'cancel',
       });
     }
+    _evictExpiredPlatformInstances();
     _flushOccludedStateIfReady();
     if (activeChanged) {
       _applyForeground(_systemUIInstance);
-      for (final instance in _applications.values) {
+      for (final instance in _applications.values.toList(growable: false)) {
         _applyForeground(instance);
       }
+      _emitHostLifecycleToSystemUI(_hostActive ? 'active' : 'inactive');
     }
     _publishFacts();
   }
@@ -540,6 +542,7 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
           instance.compositorFocused != focused) {
         return;
       }
+      if (_evictIfPlatformPermitExpired(instance)) return;
       _applyForeground(instance);
       _publishFacts();
     });
@@ -559,6 +562,28 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
         widget.maxInstances,
         'maxInstances',
         'must be at least one for the resident SystemUI instance',
+      );
+    }
+    if (widget.platformEnv.isEmpty ||
+        widget.platformEnv.trim() != widget.platformEnv ||
+        widget.platformEnv.contains('/') ||
+        widget.platformEnv.contains('\\') ||
+        widget.platformEnv.contains('\u0000')) {
+      throw ArgumentError.value(
+        widget.platformEnv,
+        'platformEnv',
+        'must be a trimmed non-empty safe policy token',
+      );
+    }
+    if (widget.platformChannel.isEmpty ||
+        widget.platformChannel.trim() != widget.platformChannel ||
+        widget.platformChannel.contains('/') ||
+        widget.platformChannel.contains('\\') ||
+        widget.platformChannel.contains('\u0000')) {
+      throw ArgumentError.value(
+        widget.platformChannel,
+        'platformChannel',
+        'must be a trimmed non-empty safe policy token',
       );
     }
     systemUI.validate();

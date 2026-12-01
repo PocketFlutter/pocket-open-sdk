@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -24,6 +25,17 @@ final class PocketLaunchPermit {
     required this.notAfter,
     required this.policyEpoch,
   });
+
+  /// Generates a fresh, cryptographically random per-host-session challenge
+  /// token suitable for binding [sessionNonce] to a single host session.
+  static String generateSessionNonce([Random? random]) {
+    final rng = random ?? Random.secure();
+    final buffer = StringBuffer('phs_');
+    for (var i = 0; i < 16; i++) {
+      buffer.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+    }
+    return buffer.toString();
+  }
 
   factory PocketLaunchPermit.fromJson(Object? value) {
     final json = _object(value, 'launch permit');
@@ -54,6 +66,13 @@ final class PocketLaunchPermit {
   final int notBefore;
   final int notAfter;
   final int policyEpoch;
+
+  /// Whether [instant] falls within the inclusive `[notBefore, notAfter]`
+  /// validity window of this launch permit.
+  bool isValidAt(DateTime instant) {
+    final nowSeconds = instant.toUtc().millisecondsSinceEpoch ~/ 1000;
+    return nowSeconds >= notBefore && nowSeconds <= notAfter;
+  }
 
   void validate() {
     if (appId.trim().isEmpty ||
@@ -169,10 +188,22 @@ final class PocketSignedLaunchPermit {
     required String expectedAppId,
     required String expectedPackageDigest,
     required int minPolicyEpoch,
+    String? expectedSessionNonce,
+    String? expectedEnv,
+    String? expectedChannel,
     DateTime? now,
   }) async {
     final nowSeconds =
         (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
+    final normalizedSessionNonce = expectedSessionNonce == null
+        ? null
+        : _token(expectedSessionNonce, 'expectedSessionNonce');
+    final normalizedEnv = expectedEnv == null
+        ? null
+        : _token(expectedEnv, 'expectedEnv');
+    final normalizedChannel = expectedChannel == null
+        ? null
+        : _token(expectedChannel, 'expectedChannel');
     try {
       permit.validate();
     } on PocketTrustException {
@@ -245,6 +276,25 @@ final class PocketSignedLaunchPermit {
     if (!validSignature) {
       throw const PocketTrustException(
         'launch permit signature is invalid',
+        code: 'launch_permit_invalid',
+      );
+    }
+    if (normalizedEnv != null && permit.env != normalizedEnv) {
+      throw PocketTrustException(
+        'launch permit env "${permit.env}" does not match expected env "$normalizedEnv"',
+        code: 'launch_permit_invalid',
+      );
+    }
+    if (normalizedChannel != null && permit.channel != normalizedChannel) {
+      throw PocketTrustException(
+        'launch permit channel "${permit.channel}" does not match expected channel "$normalizedChannel"',
+        code: 'launch_permit_invalid',
+      );
+    }
+    if (normalizedSessionNonce != null &&
+        permit.sessionNonce != normalizedSessionNonce) {
+      throw const PocketTrustException(
+        'launch permit sessionNonce does not match active host session challenge',
         code: 'launch_permit_invalid',
       );
     }

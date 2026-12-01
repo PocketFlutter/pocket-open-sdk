@@ -41,6 +41,7 @@ part 'pocket_system_host/host_navigation_and_back.dart';
 part 'pocket_system_host/host_launch_and_catalog.dart';
 part 'pocket_system_host/host_open_platform.dart';
 part 'pocket_system_host/host_platform_catalog.dart';
+part 'pocket_system_host/host_platform_permit.dart';
 part 'pocket_system_host/host_instances_and_updates.dart';
 part 'pocket_system_host/host_media_and_storage.dart';
 part 'pocket_system_host/back_and_plugins.dart';
@@ -59,6 +60,8 @@ final class PocketSystemHost extends StatefulWidget {
     this.platformTrust,
     this.platformCatalogStore,
     this.platformCatalogBaseUrlAllowHttp = false,
+    this.platformEnv = 'prod',
+    this.platformChannel = 'stable',
     this.onClose,
     this.onCloseWithResult,
     this.initialLaunch,
@@ -69,10 +72,14 @@ final class PocketSystemHost extends StatefulWidget {
     this.nativeEdgeExitEnabled = true,
     this.nativeExitRoute,
     @visibleForTesting this.platformUpdateRequestTimeoutForTesting,
+    @visibleForTesting this.platformClockForTesting,
   });
 
   @visibleForTesting
   final Duration? platformUpdateRequestTimeoutForTesting;
+
+  @visibleForTesting
+  final DateTime Function()? platformClockForTesting;
 
   /// Construct the host from one bootstrap document.
   ///
@@ -95,6 +102,8 @@ final class PocketSystemHost extends StatefulWidget {
     PocketTrustPolicy Function()? platformTrust,
     PocketPlatformCatalogStore? platformCatalogStore,
     bool platformCatalogBaseUrlAllowHttp = false,
+    String platformEnv = 'prod',
+    String platformChannel = 'stable',
     VoidCallback? onClose,
     ValueChanged<PocketSystemLaunchResult?>? onCloseWithResult,
     PocketSystemLaunchRequest? initialLaunch,
@@ -166,6 +175,8 @@ final class PocketSystemHost extends StatefulWidget {
       platformTrust: platformTrust,
       platformCatalogStore: platformCatalogStore,
       platformCatalogBaseUrlAllowHttp: platformCatalogBaseUrlAllowHttp,
+      platformEnv: platformEnv,
+      platformChannel: platformChannel,
       onClose: onClose,
       onCloseWithResult: onCloseWithResult,
       initialLaunch: initialLaunch,
@@ -231,6 +242,12 @@ final class PocketSystemHost extends StatefulWidget {
   /// Whether third-party platform catalog entries may use `http://` base URLs.
   final bool platformCatalogBaseUrlAllowHttp;
 
+  /// Fixed target deployment environment enforced for third-party catalogs and launch permits.
+  final String platformEnv;
+
+  /// Fixed target distribution channel enforced for third-party catalogs and launch permits.
+  final String platformChannel;
+
   /// Optional host callback invoked when the trusted SystemUI requests
   /// closure of the current host container via `system.container.close`.
   final VoidCallback? onClose;
@@ -292,6 +309,15 @@ final class PocketSystemHostController extends ChangeNotifier {
   /// Whether the host route is currently occluded by an above Flutter route
   /// while remaining resident in the foreground.
   bool get isOccluded => _owner?._routeOccluded ?? false;
+
+  /// Active per-host-session challenge bound to third-party launch permits.
+  String? get platformSessionNonce => _owner?._platformSessionNonce;
+
+  /// Fixed deployment environment enforced by the mounted host.
+  String? get platformEnv => _owner?.widget.platformEnv;
+
+  /// Fixed distribution channel enforced by the mounted host.
+  String? get platformChannel => _owner?.widget.platformChannel;
 
   /// Ask the active guest to handle one native back action. Returns false when
   /// no guest accepts the request so the embedding route can apply its fallback.
@@ -421,6 +447,8 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
 
   int _platformCatalogEpoch = 0;
 
+  late String _platformSessionNonce;
+
   Future<void> _platformCatalogCommitQueue = Future<void>.value();
 
   Future<PocketPlatformCatalogStore>? _platformCatalogStoreFuture;
@@ -493,6 +521,7 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
   void initState() {
     super.initState();
     _validateHostConfiguration(widget.systemUI, widget.applications);
+    _platformSessionNonce = PocketLaunchPermit.generateSessionNonce();
     _catalogReady = widget.catalogLoader == null;
     _trustedApplications.addAll(widget.applications);
     _surfaceAppIds.addEntries(
@@ -632,7 +661,9 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
     _validateHostConfiguration(widget.systemUI, widget.applications);
     if (oldWidget.systemUI != widget.systemUI ||
         !_sameApplications(oldWidget.applications, widget.applications) ||
-        oldWidget.maxInstances != widget.maxInstances) {
+        oldWidget.maxInstances != widget.maxInstances ||
+        oldWidget.platformEnv != widget.platformEnv ||
+        oldWidget.platformChannel != widget.platformChannel) {
       throw StateError(
         'PocketSystemHost trust configuration is fixed for its mounted '
         'lifetime; remount it with a new key to replace it',
@@ -673,10 +704,12 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
         'phase': 'cancel',
       });
     }
+    _evictExpiredPlatformInstances();
     _applyForeground(_systemUIInstance);
-    for (final instance in _applications.values) {
+    for (final instance in _applications.values.toList(growable: false)) {
       _applyForeground(instance);
     }
+    _emitHostLifecycleToSystemUI(state.name);
     _publishFacts();
   }
 

@@ -65,6 +65,7 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
       }
       final store = PocketPlatformCatalogStore(
         Directory('${supportDirectory.path}/pocket-platform-catalog'),
+        clock: _platformNow,
       );
       _resolvedPlatformCatalogStore = store;
       return store;
@@ -190,6 +191,7 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
     for (final entry in persistedCatalog.applications) {
       if (_isEntryRevoked(entry, revokedTokens) ||
           policy.revokedPackages.contains(entry.packageDigest.toLowerCase()) ||
+          !_entryMatchesHostPolicy(entry) ||
           entry.appId == widget.systemUI.appId ||
           _trustedApplications.containsKey(entry.appId) ||
           !entry.appId.startsWith('3p.')) {
@@ -237,18 +239,6 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
     }
   }
 
-  void _validatePlatformCatalogConflicts(PocketPlatformCatalog catalog) {
-    for (final entry in catalog.applications) {
-      if (entry.appId == widget.systemUI.appId ||
-          _trustedApplications.containsKey(entry.appId) ||
-          !entry.appId.startsWith('3p.')) {
-        throw PocketCapabilityException(
-          'platform_catalog_conflict',
-          'Platform catalog entry "${entry.appId}" conflicts with 1p or SystemUI namespace',
-        );
-      }
-    }
-  }
 
   int _allocateCompositorHandle() {
     final used = _surfaceHandles.values.toSet();
@@ -325,13 +315,18 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
     } on PocketTrustException catch (error) {
       throw PocketCapabilityException(error.code, error.message);
     }
-    _validatePlatformCatalogConflicts(signed.catalog);
+    _validatePlatformCatalogNamespaceConflicts(signed.catalog);
 
     final store = await _getPlatformCatalogStore();
     _ensureOwnerGeneration(ownerGeneration);
     final PocketPlatformCatalog verified;
     try {
-      verified = await store.install(signed, policy);
+      verified = await store.install(
+        signed,
+        policy,
+        expectedEnv: widget.platformEnv,
+        expectedChannel: widget.platformChannel,
+      );
     } on PocketTrustException catch (error) {
       throw PocketCapabilityException(error.code, error.message);
     }
@@ -640,102 +635,6 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
       'revoked': uniqueRevokedTokens,
       'closedInstanceIds': closedInstanceIds,
     };
-  }
-
-  Future<PocketLaunchPermit?> _admitPlatformAppLaunch(
-    String appId,
-    Map<String, dynamic> params,
-    int ownerGeneration,
-  ) async {
-    if (!_isPlatformAppId(appId)) return null;
-    final policy = _requirePlatformTrustPolicy();
-    await _hydratePersistedPlatformCatalog();
-    _ensureOwnerGeneration(ownerGeneration);
-    final store = await _getPlatformCatalogStore();
-    _ensureOwnerGeneration(ownerGeneration);
-    final revokedTokens = await store.revokedReleases();
-    _ensureOwnerGeneration(ownerGeneration);
-    final entry = _platformCatalogEntries[appId];
-    if (entry == null) {
-      if (revokedTokens.contains(appId)) {
-        throw const PocketCapabilityException(
-          'release_revoked',
-          'Release has been revoked',
-        );
-      }
-      throw PocketCapabilityException(
-        'untrusted_app',
-        'Third-party app ID is not present in the committed platform catalog: $appId',
-      );
-    }
-    if (_isEntryRevoked(entry, revokedTokens) ||
-        policy.revokedPackages.contains(entry.packageDigest.toLowerCase())) {
-      _openPlatformSessions?.clear(appId);
-      _platformApplications.remove(appId);
-      throw const PocketCapabilityException(
-        'release_revoked',
-        'Release has been revoked',
-      );
-    }
-    final rawPermit = params['launchPermit'];
-    if (rawPermit is! String || rawPermit.trim().isEmpty) {
-      throw const PocketCapabilityException(
-        'launch_permit_required',
-        'Third-party app launch requires a signed launchPermit',
-      );
-    }
-    final Uint8List permitBytes;
-    try {
-      permitBytes = Uint8List.fromList(base64.decode(rawPermit));
-    } on FormatException catch (error) {
-      throw PocketCapabilityException(
-        'launch_permit_invalid',
-        'Invalid base64 launchPermit: $error',
-      );
-    }
-    final PocketSignedLaunchPermit signedPermit;
-    try {
-      signedPermit = PocketSignedLaunchPermit.fromBytes(permitBytes);
-      final minPolicyEpoch = math.max(policy.epoch, _platformCatalogEpoch);
-      final verified = await signedPermit.verify(
-        policy: policy,
-        expectedAppId: appId,
-        expectedPackageDigest: entry.packageDigest,
-        minPolicyEpoch: minPolicyEpoch,
-      );
-      if (verified.releaseId != entry.releaseId) {
-        throw const PocketCapabilityException(
-          'launch_permit_invalid',
-          'Launch permit releaseId does not match platform catalog entry',
-        );
-      }
-      if (verified.env != entry.env || verified.channel != entry.channel) {
-        throw const PocketCapabilityException(
-          'launch_permit_invalid',
-          'Launch permit env or channel does not match platform catalog entry',
-        );
-      }
-      if (revokedTokens.contains(verified.releaseId) ||
-          revokedTokens.contains(verified.appId) ||
-          revokedTokens.contains(verified.packageDigest.toLowerCase()) ||
-          policy.revokedPackages.contains(
-            verified.packageDigest.toLowerCase(),
-          )) {
-        _openPlatformSessions?.clear(appId);
-        _platformApplications.remove(appId);
-        throw const PocketCapabilityException(
-          'release_revoked',
-          'Release has been revoked',
-        );
-      }
-      return verified;
-    } on PocketTrustException catch (error) {
-      if (error.code == 'release_revoked') {
-        _openPlatformSessions?.clear(appId);
-        _platformApplications.remove(appId);
-      }
-      throw PocketCapabilityException(error.code, error.message);
-    }
   }
 
   void _verifyMountedPlatformPackage(_RuntimeInstance instance) {

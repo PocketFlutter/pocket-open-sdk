@@ -189,7 +189,11 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         'Only a hidden runtime can be prepared before presentation',
       );
     }
-    await _admitPlatformAppLaunch(instance.appId, params, ownerGeneration);
+    final admittedPermit = await _admitPlatformAppLaunch(
+      instance.appId,
+      params,
+      ownerGeneration,
+    );
     if (hasInitialEvents) {
       instance.session.setInitialEvents(initialEvents);
     }
@@ -205,7 +209,13 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
             instance.session.generation == generation &&
             !instance.compositorVisible &&
             !instance.compositorFocused &&
-            !instance.session.foreground,
+            !instance.session.foreground &&
+            (!_isPlatformAppId(instance.appId) ||
+                (admittedPermit != null &&
+                    admittedPermit.sessionNonce == _platformSessionNonce &&
+                    admittedPermit.env == widget.platformEnv &&
+                    admittedPermit.channel == widget.platformChannel &&
+                    admittedPermit.isValidAt(_platformNow()))),
       );
     } catch (_) {
       // A hidden prewarm may not have produced a frame yet, so the normal
@@ -227,7 +237,13 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         'Runtime instance was removed during preparation',
       );
     }
+    await _ensurePostMountPermitValid(
+      instance,
+      admittedPermit,
+      ownerGeneration,
+    );
     _verifyMountedPlatformPackage(instance);
+    _bindAdmittedLaunchPermit(instance, admittedPermit);
     final nextGeneration = instance.session.generation;
     return <String, Object?>{
       'instanceId': instanceId,
@@ -264,6 +280,7 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         'Requested first frame belongs to a stale runtime generation',
       );
     }
+    _ensureActivePlatformInstancePermit(instance);
     if (instance.session.failure case final Object error) {
       Error.throwWithStackTrace(error, StackTrace.current);
     }
@@ -284,6 +301,7 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         );
       }
     }
+    _ensureActivePlatformInstancePermit(instance);
     if (instance.session.failure case final Object error) {
       Error.throwWithStackTrace(error, StackTrace.current);
     }
@@ -402,6 +420,7 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         'Runtime instance does not exist',
       );
     }
+    _ensureActivePlatformInstancePermit(instance);
     _applySimulatedViewport(instance, params);
     if (mounted) _setHostState(() {});
     return const <String, Object?>{'updated': true};
@@ -430,6 +449,9 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
   }) async {
     if (instance.closing) return;
     instance.closing = true;
+    instance.launchPermitExpiryTimer?.cancel();
+    instance.launchPermitExpiryTimer = null;
+    instance.admittedLaunchPermit = null;
     final firstFrame = instance.firstFrame;
     if (firstFrame != null && !firstFrame.isCompleted) {
       firstFrame.completeError(
@@ -484,6 +506,9 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
     final children = _applications.values.toList(growable: false);
     _applications.clear();
     for (final instance in children) {
+      instance.launchPermitExpiryTimer?.cancel();
+      instance.launchPermitExpiryTimer = null;
+      instance.admittedLaunchPermit = null;
       instance.compositorVisible = false;
       instance.compositorFocused = false;
       instance.session.removeListener(instance.changeListener);
@@ -509,6 +534,7 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         'Runtime instance does not exist',
       );
     }
+    _ensureActivePlatformInstancePermit(target);
     final rawParams = params['params'] ?? const <String, dynamic>{};
     if (rawParams is! Map) {
       throw const PocketCapabilityException(
@@ -718,6 +744,7 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
     final generation = _systemUIInstance.session.generation;
     if (generation != _systemUIGeneration) {
       _systemUIGeneration = generation;
+      _platformSessionNonce = PocketLaunchPermit.generateSessionNonce();
       _configurationSignature = null;
       _openPlatformSessions?.clear();
       final prepared = _pendingCatalog?.generation == generation;
@@ -819,6 +846,9 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
         _hostActive &&
         (instance.isSystemUI ||
             (instance.compositorVisible && instance.compositorFocused));
+    if (shouldBeForeground && _evictIfPlatformPermitExpired(instance)) {
+      return;
+    }
     if (instance.closing || instance.session.foreground == shouldBeForeground) {
       return;
     }

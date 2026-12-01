@@ -35,6 +35,8 @@ final class _RuntimeInstance {
       firstFrameReady &&
       session.failure == null &&
       (isSystemUI || compositorVisible);
+  PocketLaunchPermit? admittedLaunchPermit;
+  Timer? launchPermitExpiryTimer;
   bool closing = false;
   Future<void>? closeFuture;
   Object? startupError;
@@ -321,6 +323,7 @@ PocketAppConfig _ensureSystemCaps(
 }) {
   final requiredCaps = <String>{
     _compositorSurfacesCapability,
+    'system.runtime.renewPermit',
     if (openPlatformCapability != null && openPlatformCapability.isNotEmpty)
       openPlatformCapability,
   };
