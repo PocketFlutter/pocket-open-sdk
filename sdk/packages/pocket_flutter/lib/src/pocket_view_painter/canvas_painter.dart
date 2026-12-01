@@ -12,6 +12,7 @@ final class PocketCanvasPainter extends CustomPainter {
     required this.height,
     required this.ops,
     required this.images,
+    this.imageLinear = const <String, bool>{},
     this.vectors = const <String, PocketCompiledVector>{},
     this.vectorCache,
     this.vectorRenderMode = PocketVectorRenderMode.cachedPicture,
@@ -27,6 +28,7 @@ final class PocketCanvasPainter extends CustomPainter {
            ? const <PocketRoundedClipScope>[]
            : List<PocketRoundedClipScope>.unmodifiable(initialRoundedClips),
        _imageIdentities = _pocketImageIdentities(ops, images),
+       _imageLinearIdentities = _pocketImageLinearIdentities(ops, imageLinear),
        _vectorIdentities = _pocketVectorIdentities(ops, vectors),
        _meshLevelIdentities = _pocketMeshLevelIdentities(ops, meshImageLevels);
 
@@ -34,6 +36,7 @@ final class PocketCanvasPainter extends CustomPainter {
   final double height;
   final List<PocketOp> ops;
   final Map<String, ui.Image> images;
+  final Map<String, bool> imageLinear;
   final Map<String, PocketCompiledVector> vectors;
   final PocketVectorCache? vectorCache;
   final PocketVectorRenderMode vectorRenderMode;
@@ -68,6 +71,7 @@ final class PocketCanvasPainter extends CustomPainter {
   // visible without rebuilding every op object. Keep only identities used by
   // this block as an immutable snapshot for visual equality checks.
   final Map<String, ui.Image?> _imageIdentities;
+  final Map<String, bool> _imageLinearIdentities;
   final Map<String, PocketCompiledVector?> _vectorIdentities;
   final Float64List _textTransformScratch = Float64List(16)
     ..[10] = 1.0
@@ -475,9 +479,13 @@ final class PocketCanvasPainter extends CustomPainter {
           if (image != null) {
             final uv = op.uv;
             final tint = op.tint;
-            imagePaint.colorFilter = tint == null
-                ? null
-                : ColorFilter.mode(Color(tint), BlendMode.modulate);
+            imagePaint
+              ..filterQuality = (imageLinear[op.asset] ?? true)
+                  ? FilterQuality.low
+                  : FilterQuality.none
+              ..colorFilter = tint == null
+                  ? null
+                  : ColorFilter.mode(Color(tint), BlendMode.modulate);
             final destination = _pocketPixelAlignedRect(
               rect,
               sx: sx,

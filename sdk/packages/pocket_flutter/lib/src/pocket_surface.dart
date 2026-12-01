@@ -13,6 +13,47 @@ double _surfaceNumber(
       : fallback;
 }
 
+double _activeOpticalHalo(Map<String, dynamic> p) {
+  final opticalInset = _surfaceNumber(p, 'opticalInset', 0, 0, 64);
+  if (opticalInset <= 0.001) return 0.0;
+  final variant = switch (p['material']) {
+    'regular' => 1.0,
+    'clear' => 2.0,
+    _ => 0.0,
+  };
+  if (variant < 0.5) return opticalInset;
+  final companion = p['companion'] is Map
+      ? Map<String, dynamic>.from(p['companion'] as Map)
+      : const <String, dynamic>{};
+  final hasCompanion =
+      _surfaceNumber(companion, 'smoothing', 0, 0, 64) > 0.5 &&
+      _surfaceNumber(companion, 'width', 0, 0, 2048) > 1.0 &&
+      _surfaceNumber(companion, 'height', 0, 0, 2048) > 1.0;
+  if (hasCompanion) return opticalInset;
+  final deformation = p['deformation'] is Map
+      ? Map<String, dynamic>.from(p['deformation'] as Map)
+      : const <String, dynamic>{};
+  final offsetX = _surfaceNumber(deformation, 'offsetX', 0, -12, 12).abs();
+  final offsetY = _surfaceNumber(deformation, 'offsetY', 0, -12, 12).abs();
+  final radius = _surfaceNumber(deformation, 'radius', 0, 0, 128);
+  final maxPull = radius > 0.001 ? math.max(offsetX, offsetY) : 0.0;
+  // `liquid_glass.frag` writes `rawBg` untouched for `d > 16.0` (with a 4.5px
+  // downward shadow offset). Trimming unused `opticalInset` margin avoids
+  // shading no-op fragments and keeps nearby controls groupable.
+  return (21.0 + maxPull).clamp(0.0, opticalInset);
+}
+
+bool _isPreBlurEligible(Map<String, dynamic> p) {
+  // Disabled: on Flutter Impeller, `ui.ImageFilter.compose(outer: shader,
+  // inner: blur)` expands/shifts the intermediate backdrop texture by the blur
+  // halo, breaking `liquid_glass.frag`'s assumption that
+  // `FlutterFragCoord().xy / uSize` maps to full-canvas `uSurfaceSize` (causing
+  // vertical SDF/rim drift near screen edges such as bottom navigation bars).
+  // Keep `liquid_glass.frag` as the sole top-level `ImageFilter.shader` so its
+  // built-in 48-tap Gaussian disk blur runs in exact full-canvas coordinates.
+  return false;
+}
+
 /// Assigns one shared backdrop capture ([BackdropKey]) to consecutive glass
 /// surfaces whose sampling region is untouched since that capture.
 ///
@@ -36,7 +77,8 @@ final class _PocketBackdropGrouper {
   /// Record pixels painted in draw order after the open group's capture.
   void paint(PocketOp op) {
     if (_group < 0) return;
-    _dirty.add(_paintBounds(op));
+    final bounds = _paintBounds(op);
+    if (!bounds.isEmpty) _dirty.add(bounds);
   }
 
   BackdropKey glass(PocketHostSurfaceOp op) {
@@ -49,8 +91,22 @@ final class _PocketBackdropGrouper {
       _dirty.clear();
     }
     // This member's own output is part of later members' backdrop.
-    _dirty.add(_paintBounds(op));
+    final painted = _paintBounds(op);
+    if (!painted.isEmpty) _dirty.add(painted);
     return _keys[_group];
+  }
+
+  Rect _glassShapeBounds(PocketHostSurfaceOp op) {
+    final inset = _surfaceNumber(op.parameters, 'opticalInset', 0, 0, 64);
+    if (inset <= 0.001) {
+      return Rect.fromLTWH(op.x, op.y, op.width, op.height);
+    }
+    return Rect.fromLTWH(
+      op.x + inset,
+      op.y + inset,
+      math.max(0, op.width - inset * 2),
+      math.max(0, op.height - inset * 2),
+    );
   }
 
   Rect _paintBounds(PocketOp op) {
@@ -65,8 +121,26 @@ final class _PocketBackdropGrouper {
         op is PocketVideoOp ||
         op is PocketHostSurfaceOp;
     if (!bounded || !(op.width > 0) || !(op.height > 0)) return _viewport;
-    // Anti-aliasing, borders and glyph overhang can bleed past the box.
-    var rect = Rect.fromLTWH(op.x, op.y, op.width, op.height).inflate(4);
+    Rect rect;
+    if (op is PocketHostSurfaceOp && op.kind == 'glass') {
+      final p = op.parameters;
+      if (_surfaceNumber(p, 'opacity', 1, 0, 1) <= 0.002) {
+        return Rect.zero;
+      }
+      final effect = p['effect'];
+      if (effect == 'blur' || effect == 'gradientBlur') {
+        rect = Rect.fromLTWH(op.x, op.y, op.width, op.height).inflate(2);
+      } else {
+        final shape = _glassShapeBounds(op);
+        final halo = _isPreBlurEligible(p)
+            ? 17.0
+            : math.max(4.0, _activeOpticalHalo(p));
+        rect = shape.inflate(halo);
+      }
+    } else {
+      // Anti-aliasing, borders and glyph overhang can bleed past the box.
+      rect = Rect.fromLTWH(op.x, op.y, op.width, op.height).inflate(4);
+    }
     final clip = op.clip;
     if (clip != null) {
       rect = rect.intersect(
@@ -76,48 +150,44 @@ final class _PocketBackdropGrouper {
     return rect;
   }
 
-  /// The furthest the optical shader reads from its quad: refracted ray
-  /// length, frost radius, local pull, warp and ripple. Mirrors the Web
-  /// Preview's capture ROI so both hosts reason about the same samples.
+  /// The furthest the optical shader reads from its logical shape: refracted
+  /// ray length, frost radius, local pull, warp and ripple (subtracting any
+  /// already-included `opticalInset`, matching Web Preview's capture ROI).
   Rect _sampleRegion(PocketHostSurfaceOp op) {
     final p = op.parameters;
-    final bounds = Rect.fromLTWH(op.x, op.y, op.width, op.height);
+    final rawBounds = Rect.fromLTWH(op.x, op.y, op.width, op.height);
     if (p['effect'] == 'blur') {
-      return bounds.inflate(_surfaceNumber(p, 'blur', 5, 0, 20) * 3 + 2);
+      return rawBounds.inflate(_surfaceNumber(p, 'blur', 5, 0, 20) * 3 + 2);
     }
     if (p['effect'] == 'gradientBlur') {
-      return bounds.inflate(_surfaceNumber(p, 'blur', 12, 0, 24) * 3 + 2);
+      return rawBounds.inflate(_surfaceNumber(p, 'blur', 12, 0, 24) * 3 + 2);
     }
+    final shapeBounds = _glassShapeBounds(op);
     final edge = _surfaceNumber(p, 'edgeIntensity', .015, 0, .2);
     final rim = _surfaceNumber(p, 'rimIntensity', .05, 0, .3);
     final base = _surfaceNumber(p, 'baseIntensity', .01, 0, .1);
     final corner = _surfaceNumber(p, 'cornerBoost', .02, 0, .5);
-    final ripple = _surfaceNumber(p, 'rippleEffect', .08, 0, 1);
-    final blur = _surfaceNumber(p, 'blur', 5, 0, 20);
     final variant = switch (p['material']) {
       'regular' => 1,
       'clear' => 2,
       _ => 0,
     };
+    final ripple = variant == 2
+        ? _surfaceNumber(p, 'rippleEffect', 0, 0, 1)
+        : _surfaceNumber(p, 'rippleEffect', .08, 0, 1);
+    final blur = _surfaceNumber(p, 'blur', 5, 0, 20);
     final press = p['pressed'] == true ? 1.18 : 1.0;
-    final materialStrength = _surfaceNumber(p, 'materialStrength', 0, 0, 1);
-    final thickBoost = variant == 0
-        ? 0.0
-        : ((materialStrength - 0.30) * 1.4).clamp(0.0, 0.35);
-    final baseLensThickness =
-        (variant == 2 ? 11.0 : 14.0) + thickBoost * 11.5;
-    final thickness = variant == 0
-        ? (24 + edge * 340 + rim * 130) * (1 + corner * 2) * press
-        : (baseLensThickness + edge * 95 + rim * 42) *
-              (1 + corner * .85) *
-              (variant == 2 ? .84 : 1) *
-              press;
+    final thickness =
+        (24 + edge * 340 + rim * 130) * (1 + corner * 2) * press;
     final reflectionOffset = variant == 2 ? 16.0 : 18.0;
-    final extent = math.max(op.width, op.height);
-    final halo =
+    final activeFilterHalo = _isPreBlurEligible(p)
+        ? 0.0
+        : _activeOpticalHalo(p);
+    final extent = math.max(shapeBounds.width, shapeBounds.height);
+    final sampleHalo =
         (variant == 0
             ? thickness + blur * 3
-            : math.max(reflectionOffset, 16.0) + blur * 2.2 + 16) +
+            : math.max(reflectionOffset, activeFilterHalo) + blur * 2.2) +
         extent *
             (p['warp'] == true
                 ? (variant == 0 ? .045 + base * 1.8 : .012 + base * .4)
@@ -125,7 +195,16 @@ final class _PocketBackdropGrouper {
             2 +
         math.max(_viewport.width, _viewport.height) * ripple * .004 +
         2;
-    return bounds.inflate(halo.ceilToDouble());
+    var region = shapeBounds.inflate(
+      math.max(sampleHalo, activeFilterHalo).ceilToDouble(),
+    );
+    final clip = op.clip;
+    if (clip != null) {
+      region = region.intersect(
+        Rect.fromLTWH(clip.x, clip.y, clip.width, clip.height),
+      );
+    }
+    return region;
   }
 }
 
@@ -154,8 +233,53 @@ final class _PocketGlassFilter extends StatefulWidget {
 
 final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
   static Future<ui.FragmentProgram>? _program;
+  static ui.FragmentProgram? _readyProgram;
   static Future<ui.FragmentProgram>? _progressiveProgram;
   static ui.FragmentProgram? _readyProgressiveProgram;
+
+  static bool get isOpticalShaderReady => _readyProgram != null;
+
+  /// Asynchronously preloads `liquid_glass.frag` and `progressive_blur.frag`
+  /// into memory so newly opened menus, popovers, dialogs, and controls bind
+  /// their `FragmentShader` synchronously on Frame 0 without a 1-frame frosted
+  /// fallback flash.
+  static Future<void> prewarmShaders() async {
+    if (!ui.ImageFilter.isShaderFilterSupported) return;
+    await Future.wait<void>(<Future<void>>[
+      (() async {
+        try {
+          _readyProgram ??= await (_program ??= _loadOpticalProgram());
+        } catch (_) {}
+      })(),
+      (() async {
+        try {
+          _readyProgressiveProgram ??=
+              await (_progressiveProgram ??= _loadProgressiveProgram());
+        } catch (_) {}
+      })(),
+    ]);
+  }
+
+  static Future<ui.FragmentProgram> _loadOpticalProgram() async {
+    try {
+      return await ui.FragmentProgram.fromAsset(
+        'packages/pocket_flutter/shaders/liquid_glass.frag',
+      );
+    } catch (_) {
+      return ui.FragmentProgram.fromAsset('shaders/liquid_glass.frag');
+    }
+  }
+
+  static Future<ui.FragmentProgram> _loadProgressiveProgram() async {
+    try {
+      return await ui.FragmentProgram.fromAsset(
+        'packages/pocket_flutter/shaders/progressive_blur.frag',
+      );
+    } catch (_) {
+      return ui.FragmentProgram.fromAsset('shaders/progressive_blur.frag');
+    }
+  }
+
   Future<void>? _shaderLoad;
   ui.FragmentShader? _shader;
   bool _failed = false;
@@ -177,25 +301,35 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
 
   void _ensureShader() {
     if (widget.parameters['effect'] == 'gradientBlur') {
-      if (ui.ImageFilter.isShaderFilterSupported &&
-          _progressiveShaderLoad == null &&
-          _hasProgressiveBlur) {
-        _progressiveShaderLoad = _loadProgressive();
+      if (!ui.ImageFilter.isShaderFilterSupported || !_hasProgressiveBlur) {
+        return;
       }
+      final readyProgressive = _readyProgressiveProgram;
+      if (readyProgressive != null) {
+        _progressiveHorizontal ??= readyProgressive.fragmentShader();
+        _progressiveVertical ??= readyProgressive.fragmentShader();
+        return;
+      }
+      _progressiveShaderLoad ??= _loadProgressive();
       return;
     }
     if (widget.parameters['effect'] != 'blur' &&
         ui.ImageFilter.isShaderFilterSupported &&
-        _shaderLoad == null) {
-      _shaderLoad = _load();
+        _shader == null &&
+        !_failed) {
+      final readyOptical = _readyProgram;
+      if (readyOptical != null) {
+        _shader = readyOptical.fragmentShader();
+        return;
+      }
+      _shaderLoad ??= _load();
     }
   }
 
   Future<void> _load() async {
     try {
-      final program = await (_program ??= ui.FragmentProgram.fromAsset(
-        'packages/pocket_flutter/shaders/liquid_glass.frag',
-      ));
+      final program = _readyProgram ??=
+          await (_program ??= _loadOpticalProgram());
       if (!mounted) return;
       setState(() => _shader = program.fragmentShader());
     } catch (_) {
@@ -218,16 +352,6 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
       if (_hasProgressiveBlur) setState(() {});
     } catch (_) {
       // Retain the fallback when the shader cannot be loaded.
-    }
-  }
-
-  static Future<ui.FragmentProgram> _loadProgressiveProgram() async {
-    try {
-      return await ui.FragmentProgram.fromAsset(
-        'packages/pocket_flutter/shaders/progressive_blur.frag',
-      );
-    } catch (_) {
-      return ui.FragmentProgram.fromAsset('shaders/progressive_blur.frag');
     }
   }
 
@@ -323,26 +447,10 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
         if (isAndroid && alpha == 1.0) return blur;
         return ui.ImageFilter.compose(
           outer: ui.ColorFilter.matrix(<double>[
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            alpha,
-            0,
+            1, 0, 0, 0, 0,
+            0, 1, 0, 0, 0,
+            0, 0, 1, 0, 0,
+            0, 0, 0, alpha, 0,
           ]),
           inner: blur,
         );
@@ -400,9 +508,6 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
     final deformation = p['deformation'] is Map
         ? Map<String, dynamic>.from(p['deformation'] as Map)
         : const <String, dynamic>{};
-    // The interaction contract is intentionally local to this surface. JS
-    // supplies the contact anchor relative to the glass centre and a bounded
-    // logical-pixel offset; Flutter only forwards the immutable paint values.
     final deformationExtent = math.max(
       widget.geometry.width,
       widget.geometry.height,
@@ -443,43 +548,19 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Modal blur samples the scene without the optical glass material's
-        // tint, refraction or rim. JS supplies the animation progress.
-        // A fully faded surface contributes no pixels; skip the backdrop
-        // pass for both plain blur and optical glass crossfades.
-        if (opacity == 0) return const SizedBox.expand();
+        if (opacity <= 0.002) return const SizedBox.expand();
         final shader = plainBlur ? null : _shader;
         ui.ImageFilter filter = ui.ImageFilter.blur(
           sigmaX: sigma,
           sigmaY: sigma,
         );
-        // The optical shader fades itself through `uOpacity`; plain blur and
-        // the frosted glass fallback fade the filtered backdrop instead.
         if ((plainBlur || shader == null) && opacity < 1) {
-          // Fade the filtered backdrop itself. An Opacity ancestor would put
-          // BackdropFilter in an isolated layer and change what it samples.
           filter = ui.ImageFilter.compose(
             outer: ui.ColorFilter.matrix(<double>[
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              opacity,
-              0,
+              1, 0, 0, 0, 0,
+              0, 1, 0, 0, 0,
+              0, 0, 1, 0, 0,
+              0, 0, 0, opacity, 0,
             ]),
             inner: filter,
           );
@@ -527,6 +608,7 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
             companionHalfH > 0.5 * widget.scale;
         final preBlurBackdrop =
             shader != null &&
+            _isPreBlurEligible(p) &&
             materialVariant >= 0.5 &&
             materialVariant < 1.5 &&
             blur > 0.5 &&
@@ -537,7 +619,6 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
             !hasCompanionBridge;
         if (shader != null) {
           final shaderBlur = preBlurBackdrop ? 0.0 : sigma;
-          // First vec2 and sampler 0 are set by ImageFilter.shader itself.
           final values = <double>[
             widget.geometry.center.dx / widget.surfaceSize.width,
             widget.geometry.center.dy / widget.surfaceSize.height,
@@ -616,7 +697,6 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
           backdropGroupKey: widget.backdropKey,
           filter: filter,
           child: DecoratedBox(
-            // An unavailable shader retains real frost at the original shape.
             decoration: BoxDecoration(
               borderRadius: rounded,
               color: !plainBlur && shader == null
@@ -636,9 +716,6 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
             child: const SizedBox.expand(),
           ),
         );
-        // The optical shader owns the original SDF silhouette and may paint
-        // a local shoulder into the rectangular halo. Frost has no such SDF;
-        // inset its rounded clip so fallback cannot enlarge the control.
         final useSquirclePreBlur =
             preBlurBackdrop && shape != 'pill' && shape != 'circle';
         final squircleBorder = useSquirclePreBlur
@@ -654,213 +731,43 @@ final class _PocketGlassFilterState extends State<_PocketGlassFilter> {
             offset: Offset(0, 3 * widget.scale),
           ),
         ];
-        final surfaceChild =
-            opticalInset > 0.001 && shader != null && !preBlurBackdrop
-            ? ClipRect(child: backdrop)
-            : Padding(
-                padding: EdgeInsets.all(opticalInset * widget.scale),
-                child: squircleBorder != null
-                    ? DecoratedBox(
-                        decoration: ShapeDecoration(
-                          shape: squircleBorder,
-                          shadows: preBlurShadows,
-                        ),
-                        child: ClipPath(
-                          clipper: ShapeBorderClipper(shape: squircleBorder),
-                          child: backdrop,
-                        ),
-                      )
-                    : preBlurBackdrop
-                    ? DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: rounded,
-                          boxShadow: preBlurShadows,
-                        ),
-                        child: ClipRRect(
-                          borderRadius: rounded,
-                          child: backdrop,
-                        ),
-                      )
-                    : ClipRRect(borderRadius: rounded, child: backdrop),
-              );
-        return surfaceChild;
+        if (opticalInset > 0.001 && shader != null && !preBlurBackdrop) {
+          final activeHalo = _activeOpticalHalo(p);
+          final trimInset = math.max(0.0, opticalInset - activeHalo) * widget.scale;
+          return trimInset > 0.001
+              ? Padding(
+                  padding: EdgeInsets.all(trimInset),
+                  child: ClipRect(child: backdrop),
+                )
+              : ClipRect(child: backdrop);
+        }
+        return Padding(
+          padding: EdgeInsets.all(opticalInset * widget.scale),
+          child: squircleBorder != null
+              ? DecoratedBox(
+                  decoration: ShapeDecoration(
+                    shape: squircleBorder,
+                    shadows: preBlurShadows,
+                  ),
+                  child: ClipPath(
+                    clipper: ShapeBorderClipper(shape: squircleBorder),
+                    child: backdrop,
+                  ),
+                )
+              : preBlurBackdrop
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: rounded,
+                    boxShadow: preBlurShadows,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: rounded,
+                    child: backdrop,
+                  ),
+                )
+              : ClipRRect(borderRadius: rounded, child: backdrop),
+        );
       },
     );
   }
-}
-
-/// Superellipse (`cornerSmoothing = 0.6`) border matching `sdSmoothRoundRect`
-/// in `liquid_glass.frag` so hardware pre-blurred `rounded` cards keep their
-/// continuous squircle corners and rim specular intact.
-final class _SquircleBorder extends OutlinedBorder {
-  const _SquircleBorder({
-    required this.radius,
-    this.cornerSmoothing = 0.6,
-    super.side,
-  });
-
-  final double radius;
-  final double cornerSmoothing;
-
-  @override
-  EdgeInsetsGeometry get dimensions => EdgeInsets.zero;
-
-  @override
-  OutlinedBorder copyWith({BorderSide? side}) => _SquircleBorder(
-    radius: radius,
-    cornerSmoothing: cornerSmoothing,
-    side: side ?? this.side,
-  );
-
-  @override
-  ShapeBorder scale(double t) => _SquircleBorder(
-    radius: radius * t,
-    cornerSmoothing: cornerSmoothing,
-    side: side.scale(t),
-  );
-
-  @override
-  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
-      getOuterPath(rect, textDirection: textDirection);
-
-  @override
-  Path getOuterPath(Rect rect, {TextDirection? textDirection}) {
-    final cornerLimit = math.min(rect.width, rect.height) * 0.5;
-    final r = radius.clamp(0.0, cornerLimit);
-    final maxSmoothingThatFits = r > 1e-4
-        ? math.max(cornerLimit / r - 1.0, 0.0)
-        : 0.0;
-    final effectiveSmoothing = math.min(
-      cornerSmoothing.clamp(0.0, 1.0),
-      maxSmoothingThatFits,
-    );
-    if (r <= 1e-4 || effectiveSmoothing <= 1e-4) {
-      return Path()
-        ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
-    }
-    final exponent = 2.0 + effectiveSmoothing * (10.0 / 3.0);
-    final power = 2.0 / exponent;
-    const segments = 12;
-    final path = Path();
-    final trCx = rect.right - r;
-    final trCy = rect.top + r;
-    path.moveTo(trCx, rect.top);
-    for (var i = 1; i <= segments; i++) {
-      final t = (math.pi * 0.5) * i / segments;
-      path.lineTo(
-        trCx + r * math.pow(math.max(0.0, math.sin(t)), power),
-        trCy - r * math.pow(math.max(0.0, math.cos(t)), power),
-      );
-    }
-    final brCx = rect.right - r;
-    final brCy = rect.bottom - r;
-    path.lineTo(rect.right, brCy);
-    for (var i = 1; i <= segments; i++) {
-      final t = (math.pi * 0.5) * i / segments;
-      path.lineTo(
-        brCx + r * math.pow(math.max(0.0, math.cos(t)), power),
-        brCy + r * math.pow(math.max(0.0, math.sin(t)), power),
-      );
-    }
-    final blCx = rect.left + r;
-    final blCy = rect.bottom - r;
-    path.lineTo(blCx, rect.bottom);
-    for (var i = 1; i <= segments; i++) {
-      final t = (math.pi * 0.5) * i / segments;
-      path.lineTo(
-        blCx - r * math.pow(math.max(0.0, math.sin(t)), power),
-        blCy + r * math.pow(math.max(0.0, math.cos(t)), power),
-      );
-    }
-    final tlCx = rect.left + r;
-    final tlCy = rect.top + r;
-    path.lineTo(rect.left, tlCy);
-    for (var i = 1; i <= segments; i++) {
-      final t = (math.pi * 0.5) * i / segments;
-      path.lineTo(
-        tlCx - r * math.pow(math.max(0.0, math.cos(t)), power),
-        tlCy - r * math.pow(math.max(0.0, math.sin(t)), power),
-      );
-    }
-    path.close();
-    return path;
-  }
-
-  @override
-  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {}
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is _SquircleBorder &&
-          other.radius == radius &&
-          other.cornerSmoothing == cornerSmoothing &&
-          other.side == side;
-
-  @override
-  int get hashCode => Object.hash(radius, cornerSmoothing, side);
-}
-
-// Flutter's ProgressiveBlur sends the device-pixel rect in the backdrop's
-// coordinate space. PocketView isolates this canvas in its own saveLayer, so
-// its backdrop and bounds start at the guest origin even during a route slide.
-ui.ImageFilter _progressiveFilter(
-  ui.FragmentShader horizontal,
-  ui.FragmentShader vertical,
-  Rect guestRect,
-  double pixelRatio,
-  double sigma,
-  bool fadeBottom, {
-  required double fadeStart,
-}) {
-  void configurePass(ui.FragmentShader shader, double axis) {
-    final uniforms = <double>[
-      sigma * pixelRatio,
-      fadeStart,
-      fadeBottom ? 1 : 0,
-      axis,
-      guestRect.left * pixelRatio,
-      guestRect.top * pixelRatio,
-      guestRect.width * pixelRatio,
-      guestRect.height * pixelRatio,
-    ];
-    for (var index = 0; index < uniforms.length; index++) {
-      shader.setFloat(index + 2, uniforms[index]);
-    }
-  }
-
-  configurePass(horizontal, 0);
-  configurePass(vertical, 1);
-  return ui.ImageFilter.compose(
-    outer: ui.ImageFilter.shader(vertical),
-    inner: ui.ImageFilter.shader(horizontal),
-  );
-}
-
-Widget _progressiveTint(
-  Color color,
-  double strength,
-  bool fadeBottom, {
-  bool fullFade = false,
-}) {
-  if (strength <= 0) return const SizedBox.shrink();
-  return Positioned.fill(
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: fadeBottom ? Alignment.bottomCenter : Alignment.topCenter,
-          end: fadeBottom ? Alignment.topCenter : Alignment.bottomCenter,
-          stops: fullFade ? null : const [0.0, 0.35, 0.72, 1.0],
-          colors: [
-            color.withValues(alpha: strength),
-            if (!fullFade) ...[
-              color.withValues(alpha: strength * 0.62),
-              color.withValues(alpha: strength * 0.22),
-            ],
-            color.withValues(alpha: 0),
-          ],
-        ),
-      ),
-    ),
-  );
 }

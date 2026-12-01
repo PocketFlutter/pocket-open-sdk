@@ -42,6 +42,7 @@ part 'pocket_view_painter/canvas_painter.dart';
 part 'pocket_view_painter/mesh_span_painter.dart';
 part 'pocket_view_painter/rounded_clip_tracker.dart';
 part 'pocket_surface.dart';
+part 'pocket_surface/squircle_and_progressive.dart';
 part 'pocket_view/pocket_view_widget.dart';
 part 'pocket_view/view_controller.dart';
 part 'pocket_view/state_keyboard_and_layout.dart';
@@ -187,6 +188,8 @@ class _PocketViewState extends State<PocketView>
   PocketSurfaceFrame? _auxiliaryFrame;
 
   final Map<String, ui.Image> _images = <String, ui.Image>{};
+
+  final Map<String, bool> _imageLinear = <String, bool>{};
 
   final PocketVectorCache _vectorCache = PocketVectorCache();
 
@@ -535,6 +538,7 @@ class _PocketViewState extends State<PocketView>
   @override
   void initState() {
     super.initState();
+    unawaited(_PocketGlassFilterState.prewarmShaders());
     WidgetsBinding.instance.addObserver(this);
     PaintingBinding.instance.systemFonts.addListener(_onSystemFontsChanged);
     _syncFrameTimingListener();

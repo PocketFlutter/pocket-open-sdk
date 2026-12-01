@@ -14,11 +14,13 @@ final class PocketPakImage {
     required this.width,
     required this.height,
     required this.rgba,
+    this.linear = true,
   });
 
   final int width;
   final int height;
   final Uint8List rgba;
+  final bool linear;
 
   Future<ui.Image> decode() async {
     // Flutter's rgba8888 descriptor is premultiplied-alpha. PocketJS PAK
@@ -245,6 +247,7 @@ final class PocketPakImages {
       width: resource.width,
       height: resource.height,
       rgba: rgba,
+      linear: resource.linear,
     );
   }
 
@@ -335,7 +338,12 @@ final class PocketPakImages {
       case 5:
         _decodeT8(Uint8List.sublistView(blob, 8, 8 + 1024), pixels, rgba);
     }
-    return PocketPakImage(width: width, height: height, rgba: rgba);
+    return PocketPakImage(
+      width: width,
+      height: height,
+      rgba: rgba,
+      linear: (flags & 2) != 0,
+    );
   }
 
   static Uint8List? _decodePackBits(Uint8List source, int expected) {

@@ -394,6 +394,12 @@ bool _pocketCanvasEquals(
     if (!listEquals(entry.value, newPainter._meshLevelIdentities[entry.key]))
       return false;
   }
+  if (!mapEquals(
+    oldPainter._imageLinearIdentities,
+    newPainter._imageLinearIdentities,
+  )) {
+    return false;
+  }
   if (identical(oldPainter.ops, newPainter.ops) &&
       _pocketImageIdentityMapsEqual(
         oldPainter._imageIdentities,
@@ -690,6 +696,24 @@ Map<String, ui.Image?> _pocketImageIdentities(
     (identities ??= <String, ui.Image?>{})[asset] = images[asset];
   }
   return identities ?? const <String, ui.Image?>{};
+}
+
+Map<String, bool> _pocketImageLinearIdentities(
+  List<PocketOp> ops,
+  Map<String, bool> imageLinear,
+) {
+  if (ops.isEmpty) return const <String, bool>{};
+  Map<String, bool>? flags;
+  String? lastAsset;
+  for (var i = 0; i < ops.length; i++) {
+    final op = ops[i];
+    if (op is! PocketImageOp) continue;
+    final asset = op.asset;
+    if (asset == lastAsset) continue;
+    lastAsset = asset;
+    (flags ??= <String, bool>{})[asset] = imageLinear[asset] ?? true;
+  }
+  return flags ?? const <String, bool>{};
 }
 
 Map<String, PocketCompiledVector?> _pocketVectorIdentities(

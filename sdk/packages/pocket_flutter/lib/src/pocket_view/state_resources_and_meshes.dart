@@ -271,6 +271,7 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
       if (asset.isEmpty) continue;
       _imageEpochs[asset] = (_imageEpochs[asset] ?? 0) + 1;
       _images.remove(asset)?.dispose();
+      _imageLinear.remove(asset);
       _clearMeshImageLevels(asset);
       _failedImages.remove(asset);
       _imageResourceRevisions.remove(asset);
@@ -496,6 +497,7 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
       _clearMeshImageLevels(asset);
       _images.remove(asset)?.dispose();
       _images[asset] = decoded;
+      _imageLinear[asset] = resource.linear;
       _imageResourceRevisions[asset] = revision;
       _failedImages.remove(asset);
       _markSceneNeedsBuild();

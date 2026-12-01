@@ -302,6 +302,18 @@ class PocketView extends StatefulWidget {
   /// become a false slow-frame gap. Hosts own any persistent history.
   final PocketPerformanceSampleCallback? onPerformanceSample;
 
+  /// Asynchronously preloads Pocket's Liquid Glass (`liquid_glass.frag`) and
+  /// progressive edge-blur (`progressive_blur.frag`) fragment programs into
+  /// memory so newly opened overlays and controls bind `FragmentShader`
+  /// synchronously on their very first frame without a frosted fallback flash.
+  static Future<void> prewarmShaders() =>
+      _PocketGlassFilterState.prewarmShaders();
+
+  /// Whether `liquid_glass.frag` has finished asynchronous preloading on a
+  /// shader-filter-capable host (Impeller).
+  static bool get areShadersWarm =>
+      _PocketGlassFilterState.isOpticalShaderReady;
+
   @override
   State<PocketView> createState() => _PocketViewState();
 }

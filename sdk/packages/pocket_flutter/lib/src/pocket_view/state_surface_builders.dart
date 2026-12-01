@@ -80,6 +80,7 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
           height: height,
           ops: subOps,
           images: _images,
+          imageLinear: _imageLinear,
           vectors: _vectorCache.entries,
           vectorCache: _vectorCache,
           vectorRenderMode: widget.vectorRenderMode,
@@ -196,14 +197,15 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
           final parameters = gradient && fadeOnly
               ? <String, dynamic>{...op.parameters, 'blur': 0}
               : op.parameters;
+          final glassOpacity = _surfaceNumber(parameters, 'opacity', 1, 0, 1);
           final samplesBackdrop =
-              !gradient ||
-              (_surfaceNumber(parameters, 'opacity', 1, 0, 1) > 0 &&
+              glassOpacity > 0.002 &&
+              (!gradient ||
                   _surfaceNumber(parameters, 'blur', 12, 0, 24) > 0);
           if (samplesBackdrop) {
             needsOpticalLayer = true;
             opSamplesBackdrop = true;
-          } else {
+          } else if (glassOpacity > 0.002) {
             backdropGroups.paint(op);
           }
           child = _PocketGlassFilter(
