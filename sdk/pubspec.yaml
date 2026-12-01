@@ -1,0 +1,24 @@
+name: pocket_sdk
+description: Minimal official L0 PocketJS bytecode host and core bridge for Flutter apps.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+dependencies:
+  crypto: ^3.0.6
+  flutter:
+    sdk: flutter
+  pocket_bridge:
+    path: packages/pocket_bridge
+  pocket_flutter:
+    path: packages/pocket_flutter
+dev_dependencies:
+  analyzer: any
+  cryptography: ^2.7.0
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  pocket_updates:
+    path: packages/pocket_updates
+  test: ^1.25.8

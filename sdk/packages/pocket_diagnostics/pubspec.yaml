@@ -1,0 +1,24 @@
+name: pocket_diagnostics
+description: Optional Pocket crash collection, structured log persistence, and Flutter host diagnostics adapter.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  path_provider: ^2.1.5
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_sdk:
+    path: ../..
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  pocket_flutter:
+    path: ../pocket_flutter

@@ -1,0 +1,31 @@
+name: pocket_system
+description: Optional multi-app compositor host, remote host bootstrap, bundled catalog, platform storage, and session recording library.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  crypto: ^3.0.6
+  flutter:
+    sdk: flutter
+  path_provider: ^2.1.5
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_diagnostics:
+    path: ../pocket_diagnostics
+  pocket_flutter:
+    path: ../pocket_flutter
+  pocket_sdk:
+    path: ../..
+  pocket_updates:
+    path: ../pocket_updates
+
+dev_dependencies:
+  cryptography: ^2.7.0
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.8

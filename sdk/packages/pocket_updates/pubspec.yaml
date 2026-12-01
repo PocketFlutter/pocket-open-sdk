@@ -1,0 +1,29 @@
+name: pocket_updates
+description: Optional Ed25519 signed OTA package store, Dio downloader, and 7z archive coordinator for PocketJS hosts.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  crypto: ^3.0.6
+  cryptography: ^2.7.0
+  dio: ^5.11.1
+  flutter:
+    sdk: flutter
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  pocket_archive:
+    path: ../pocket_archive
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_flutter:
+    path: ../pocket_flutter
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.8

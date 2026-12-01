@@ -1,0 +1,20 @@
+name: pocket_package_info
+description: Optional native application metadata capability provider (plugins.packageInfo) via package_info_plus.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  package_info_plus: 8.3.0
+  pocket_bridge:
+    path: ../pocket_bridge
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter

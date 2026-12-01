@@ -1,0 +1,20 @@
+name: pocket_file_picker
+description: Optional platform open-file dialog and chunked file read capability provider for PocketJS hosts.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  file_selector: ^1.0.3
+  pocket_bridge:
+    path: ../pocket_bridge
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter

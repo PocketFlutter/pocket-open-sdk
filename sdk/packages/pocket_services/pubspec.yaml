@@ -1,0 +1,27 @@
+name: pocket_services
+description: Optional compatibility aggregate re-exporting pocket_bridge and pocket_updates.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_updates:
+    path: ../pocket_updates
+
+dev_dependencies:
+  cryptography: ^2.7.0
+  dio: ^5.11.1
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  path: ^1.9.0
+  pocket_flutter:
+    path: ../pocket_flutter
+  test: ^1.25.8
