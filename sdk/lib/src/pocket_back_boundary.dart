@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
@@ -40,8 +41,14 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
   VelocityTracker? _velocity;
   String? _gestureId;
   double _width = 1;
+  double _peakDx = 0.0;
 
-  void _emit(String phase, {double velocity = 0, bool completed = false}) {
+  void _emit(
+    String phase, {
+    double velocity = 0,
+    bool completed = false,
+    bool? commit,
+  }) {
     final origin = _origin;
     final position = _position;
     final id = _gestureId;
@@ -56,6 +63,7 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
       'progress': (dx / _width).clamp(0.0, 1.0),
       'origin': 'edge',
       'fallbackCompleted': completed,
+      if (commit != null) 'commit': commit,
     });
   }
 
@@ -72,6 +80,7 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
       1.0,
       double.infinity,
     );
+    _peakDx = 0.0;
     _velocity = VelocityTracker.withKind(event.kind)
       ..addPosition(event.timeStamp, event.position);
     debugPrint(
@@ -85,6 +94,7 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
     _position = event.position;
     _velocity?.addPosition(event.timeStamp, event.position);
     final delta = event.position - _origin!;
+    _peakDx = math.max(_peakDx, math.max(0.0, delta.dx));
     // A vertical gesture belongs to the page and must not later turn into Back.
     if (delta.dy.abs() > kTouchSlop && delta.dy.abs() > delta.dx.abs()) {
       _emit('cancel');
@@ -101,16 +111,30 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
     final velocity = _velocity?.getVelocity().pixelsPerSecond.dx ?? 0;
     final delta = event.position - _origin!;
     final horizontal = delta.dx > delta.dy.abs();
+    final dx = math.max(0.0, delta.dx);
+    _peakDx = math.max(_peakDx, dx);
+    final reversed =
+        dx < _peakDx - 18.0 ||
+        velocity < -200.0 ||
+        (velocity < -80.0 && dx < _peakDx - 4.0);
+    final commit =
+        horizontal &&
+        !reversed &&
+        (dx / _width > 0.5 ||
+            (dx >= 24.0 && velocity >= 260.0) ||
+            (dx + velocity * 0.22 > _width * 0.45 && velocity >= 180.0));
     final completed =
         horizontal &&
+        !reversed &&
         (delta.dx >= 88 || (delta.dx >= kTouchSlop && velocity > 260));
     debugPrint(
-      '[PocketBack] edge release dx=${delta.dx.toStringAsFixed(1)} vx=${velocity.toStringAsFixed(1)} accepted=$completed',
+      '[PocketBack] edge release dx=${delta.dx.toStringAsFixed(1)} vx=${velocity.toStringAsFixed(1)} accepted=$completed commit=$commit',
     );
     _emit(
       horizontal ? 'end' : 'cancel',
       velocity: velocity,
       completed: completed,
+      commit: horizontal ? commit : null,
     );
     _clear();
   }
@@ -126,6 +150,7 @@ final class _PocketEdgeBackListenerState extends State<PocketEdgeBackListener> {
     _origin = _position = null;
     _velocity = null;
     _gestureId = null;
+    _peakDx = 0.0;
   }
 
   @override

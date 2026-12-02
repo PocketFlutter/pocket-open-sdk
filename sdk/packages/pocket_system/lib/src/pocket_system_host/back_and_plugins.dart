@@ -108,6 +108,7 @@ final class _PocketBackInputBoundaryState
       _latestGesture = null;
       _gestureExitRoute = null;
       _cancelNativePreview();
+      widget.controller._cancelForwardedPointerGesture();
     } else if ((oldWidget.nativeEdgeExitEnabled &&
             !widget.nativeEdgeExitEnabled) ||
         oldWidget.nativeExitRoute != widget.nativeExitRoute) {
@@ -271,16 +272,63 @@ final class _PocketBackInputBoundaryState
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<Object?>(
-    canPop: !widget.enabled,
-    onPopInvokedWithResult: (didPop, _) {
-      if (widget.enabled && !didPop) unawaited(_requestBack(source: 'popScope'));
-    },
-    child: PocketEdgeBackListener(
-      onGesture: widget.enabled ? _onGesture : null,
-      child: widget.child,
-    ),
-  );
+  Widget build(BuildContext context) {
+    double hostWidth() =>
+        (context.size?.width ?? MediaQuery.sizeOf(context).width).clamp(
+          1.0,
+          double.infinity,
+        );
+    return PopScope<Object?>(
+      canPop: !widget.enabled,
+      onPopInvokedWithResult: (didPop, _) {
+        if (widget.enabled && !didPop) {
+          unawaited(_requestBack(source: 'popScope'));
+        }
+      },
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: widget.enabled
+            ? (event) => widget.controller._handleHostPointerDown(
+                event,
+                hostWidth: hostWidth(),
+              )
+            : null,
+        onPointerMove: widget.enabled
+            ? widget.controller._handleHostPointerMove
+            : null,
+        onPointerUp: widget.controller._handleHostPointerUp,
+        onPointerCancel: widget.controller._handleHostPointerCancel,
+        child: PocketEdgeBackListener(
+          onGesture: widget.enabled ? _onGesture : null,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+final class _ForwardedPointerGesture {
+  _ForwardedPointerGesture({
+    required this.pointerId,
+    required this.gestureId,
+    required this.origin,
+    required this.targetWidth,
+    required this.hostWidth,
+    required this.startX,
+    required this.baseParams,
+    required this.peakDx,
+    required this.lastDx,
+  });
+
+  final int pointerId;
+  final String gestureId;
+  final String origin;
+  final double targetWidth;
+  final double hostWidth;
+  final double startX;
+  final Map<String, dynamic> baseParams;
+  double peakDx;
+  double lastDx;
 }
 
 final class _NativeBackGesture {

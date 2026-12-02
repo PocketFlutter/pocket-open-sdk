@@ -108,6 +108,12 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
       return;
     input = <String, dynamic>{...gesture.latest ?? gesture.start, ...input};
     gesture.latest = input;
+    final phase = input['phase'];
+    if ((phase == 'end' || phase == 'cancel') &&
+        _forwardedPointerGesture?.gestureId == gesture.start['gestureId']) {
+      _completedForwardedGestureId = _forwardedPointerGesture!.gestureId;
+      _forwardedPointerGesture = null;
+    }
     final target = gesture.target;
     if (target == null) {
       return; // Coalesce movement while start is negotiated.
@@ -131,14 +137,175 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
       method: _nativeBackGestureEvent,
       params: input,
     );
-    if (input['phase'] == 'end' || input['phase'] == 'cancel')
-      _backGesture = null;
+    if (phase == 'end' || phase == 'cancel') _backGesture = null;
+  }
+
+  bool _computeBackGestureCommit({
+    required double dx,
+    required double peakDx,
+    required double width,
+    required double startX,
+    required double velocity,
+    required String origin,
+  }) {
+    if (!(width > 0) || !(dx > 0)) return false;
+    final reversed =
+        dx < peakDx - 18.0 ||
+        velocity < -200.0 ||
+        (velocity < -80.0 && dx < peakDx - 4.0);
+    if (reversed) return false;
+    if (dx / width > 0.5) return true;
+    if (origin == 'content') {
+      final remainingSpan = math.max(width * 0.35, width - math.max(0.0, startX));
+      if (dx >= math.max(72.0, remainingSpan * 0.52)) return true;
+    }
+    if ((dx >= 24.0 && velocity >= 260.0) ||
+        (dx + velocity * 0.22 > width * 0.45 && velocity >= 180.0)) {
+      return true;
+    }
+    return false;
+  }
+
+  void _clearPrimaryHostPointer() {
+    _primaryHostPointer = null;
+    _primaryHostPointerDown = null;
+    _primaryHostPointerPos = null;
+    _primaryHostPointerStartLocalX = 0.0;
+    _primaryHostPointerVelocity = null;
+  }
+
+  void _finishForwardedPointerGesture({
+    required bool cancel,
+    Offset? upPosition,
+  }) {
+    final fp = _forwardedPointerGesture;
+    if (fp == null) return;
+    final down = _primaryHostPointerDown;
+    final scale = fp.targetWidth / fp.hostWidth;
+    final double screenDx;
+    if (!cancel && down != null && upPosition != null) {
+      screenDx = math.max(0.0, (upPosition.dx - down.dx) * scale);
+      fp.peakDx = math.max(fp.peakDx, screenDx);
+    } else {
+      screenDx = fp.lastDx;
+    }
+    final velocity =
+        (_primaryHostPointerVelocity?.getVelocity().pixelsPerSecond.dx ?? 0.0) *
+        scale;
+    _forwardedPointerGesture = null;
+    _completedForwardedGestureId = fp.gestureId;
+    if (cancel) {
+      _updateBackGesture(<String, dynamic>{
+        ...fp.baseParams,
+        'phase': 'cancel',
+        'dx': screenDx,
+        'width': fp.targetWidth,
+        'progress': (screenDx / fp.targetWidth).clamp(0.0, 1.0),
+        'velocity': velocity,
+      });
+      return;
+    }
+    final commit = _computeBackGestureCommit(
+      dx: screenDx,
+      peakDx: fp.peakDx,
+      width: fp.targetWidth,
+      startX: fp.startX,
+      velocity: velocity,
+      origin: fp.origin,
+    );
+    _updateBackGesture(<String, dynamic>{
+      ...fp.baseParams,
+      'phase': 'end',
+      'dx': screenDx,
+      'width': fp.targetWidth,
+      'progress': (screenDx / fp.targetWidth).clamp(0.0, 1.0),
+      'velocity': velocity,
+      'commit': commit,
+    });
+  }
+
+  void _onHostPointerDown(
+    PointerDownEvent event, {
+    required double hostWidth,
+  }) {
+    _activeHostPointers.add(event.pointer);
+    if (_activeHostPointers.length == 1) {
+      _primaryHostPointer = event.pointer;
+      _primaryHostPointerDown = event.position;
+      _primaryHostPointerPos = event.position;
+      _primaryHostPointerStartLocalX = event.localPosition.dx;
+      _primaryHostPointerHostWidth = math.max(1.0, hostWidth);
+      _primaryHostPointerVelocity = VelocityTracker.withKind(event.kind)
+        ..addPosition(event.timeStamp, event.position);
+      return;
+    }
+    if (_forwardedPointerGesture != null) {
+      _finishForwardedPointerGesture(cancel: true);
+    }
+    _clearPrimaryHostPointer();
+  }
+
+  void _onHostPointerMove(PointerMoveEvent event) {
+    if (_primaryHostPointer != event.pointer) return;
+    _primaryHostPointerPos = event.position;
+    _primaryHostPointerVelocity?.addPosition(event.timeStamp, event.position);
+    final fp = _forwardedPointerGesture;
+    final down = _primaryHostPointerDown;
+    if (fp == null || fp.pointerId != event.pointer || down == null) return;
+    final scale = fp.targetWidth / fp.hostWidth;
+    final screenDx = math.max(0.0, (event.position.dx - down.dx) * scale);
+    fp.peakDx = math.max(fp.peakDx, screenDx);
+    fp.lastDx = screenDx;
+    final velocity =
+        (_primaryHostPointerVelocity?.getVelocity().pixelsPerSecond.dx ?? 0.0) *
+        scale;
+    _updateBackGesture(<String, dynamic>{
+      ...fp.baseParams,
+      'phase': 'update',
+      'dx': screenDx,
+      'width': fp.targetWidth,
+      'progress': (screenDx / fp.targetWidth).clamp(0.0, 1.0),
+      'velocity': velocity,
+    });
+  }
+
+  void _onHostPointerUp(PointerUpEvent event) {
+    _activeHostPointers.remove(event.pointer);
+    if (_forwardedPointerGesture?.pointerId == event.pointer) {
+      _finishForwardedPointerGesture(cancel: false, upPosition: event.position);
+    }
+    if (_primaryHostPointer == event.pointer) {
+      _clearPrimaryHostPointer();
+    }
+  }
+
+  void _onHostPointerCancel(PointerCancelEvent event) {
+    _activeHostPointers.remove(event.pointer);
+    if (_forwardedPointerGesture?.pointerId == event.pointer) {
+      _finishForwardedPointerGesture(cancel: true);
+    }
+    if (_primaryHostPointer == event.pointer) {
+      _clearPrimaryHostPointer();
+    }
+  }
+
+  void _cancelForwardedPointerGesture() {
+    if (_forwardedPointerGesture != null) {
+      _finishForwardedPointerGesture(cancel: true);
+    }
+    _activeHostPointers.clear();
+    _clearPrimaryHostPointer();
   }
 
   void _watchBackGestureRegistration(_RuntimeInstance instance) {
     String? forwardedGestureId;
     double forwardedInitialLeft = 0.0;
+    String forwardedOrigin = 'content';
+    double forwardedStartX = 0.0;
     double forwardedPeakDx = 0.0;
+    double forwardedPrevDx = 0.0;
+    final forwardedClock = Stopwatch();
+    final forwardedSamples = <({int us, double dx})>[];
     instance.session.addEventListener((event) {
       if (!_isCurrent(instance)) return;
       if (event.method == _nativeBackGestureReadyEvent &&
@@ -157,12 +324,107 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
           return;
         }
         if (phase == 'start') {
+          final active = _backGesture;
+          if (active != null &&
+              active.start['origin'] == 'edge' &&
+              active.start['gestureId'] != gestureId) {
+            return;
+          }
+          _completedForwardedGestureId = null;
+          if (_primaryHostPointer != null &&
+              _activeHostPointers.length == 1 &&
+              _primaryHostPointerDown != null &&
+              _primaryHostPointerPos != null) {
+            final hostWidth = math.max(1.0, _primaryHostPointerHostWidth);
+            final targetWidth = event.params['width'] is num
+                ? math.max(1.0, (event.params['width'] as num).toDouble())
+                : hostWidth;
+            final scale = targetWidth / hostWidth;
+            final rawStartX = event.params['startX'];
+            final startXMatchesPointer =
+                rawStartX is! num ||
+                (_primaryHostPointerStartLocalX * scale - rawStartX.toDouble())
+                        .abs() <=
+                    48.0;
+            if (startXMatchesPointer) {
+              final screenDx = math.max(
+                0.0,
+                (_primaryHostPointerPos!.dx - _primaryHostPointerDown!.dx) *
+                    scale,
+              );
+              final origin = event.params['origin'] is String
+                  ? event.params['origin'] as String
+                  : 'content';
+              final startX = rawStartX is num
+                  ? rawStartX.toDouble()
+                  : _primaryHostPointerStartLocalX * scale;
+              final velocity =
+                  (_primaryHostPointerVelocity
+                          ?.getVelocity()
+                          .pixelsPerSecond
+                          .dx ??
+                      0.0) *
+                  scale;
+              final baseParams = <String, dynamic>{
+                ...event.params,
+                'gestureId': gestureId,
+                'width': targetWidth,
+                'origin': origin,
+                'startX': startX,
+              };
+              _forwardedPointerGesture = _ForwardedPointerGesture(
+                pointerId: _primaryHostPointer!,
+                gestureId: gestureId,
+                origin: origin,
+                targetWidth: targetWidth,
+                hostWidth: hostWidth,
+                startX: startX,
+                baseParams: baseParams,
+                peakDx: screenDx,
+                lastDx: screenDx,
+              );
+              forwardedGestureId = null;
+              forwardedSamples.clear();
+              forwardedClock
+                ..stop()
+                ..reset();
+              unawaited(
+                _beginBackGesture(
+                  <String, dynamic>{
+                    ...baseParams,
+                    'phase': 'start',
+                    'dx': screenDx,
+                    'velocity': velocity,
+                    'progress': (screenDx / targetWidth).clamp(0.0, 1.0),
+                  },
+                  skipFocusedChild: true,
+                ),
+              );
+              return;
+            }
+          }
           forwardedGestureId = gestureId;
           forwardedInitialLeft = instance.compositorBounds?.left ?? 0.0;
+          forwardedOrigin = event.params['origin'] is String
+              ? event.params['origin'] as String
+              : 'content';
+          final width = event.params['width'] is num
+              ? math.max(1.0, (event.params['width'] as num).toDouble())
+              : 390.0;
+          forwardedStartX = event.params['startX'] is num
+              ? (event.params['startX'] as num).toDouble()
+              : (forwardedOrigin == 'content' ? width * 0.5 : 0.0);
           final startDx = event.params['dx'] is num
               ? math.max(0.0, (event.params['dx'] as num).toDouble())
               : 0.0;
           forwardedPeakDx = startDx;
+          forwardedPrevDx = startDx;
+          forwardedSamples
+            ..clear()
+            ..add((us: 0, dx: startDx));
+          forwardedClock
+            ..reset()
+            ..start();
           unawaited(
             _beginBackGesture(
               Map<String, dynamic>.of(event.params),
@@ -171,6 +433,8 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
           );
           return;
         }
+        if (_completedForwardedGestureId == gestureId) return;
+        if (_forwardedPointerGesture?.gestureId == gestureId) return;
         if (forwardedGestureId != gestureId) return;
         final shiftX =
             (instance.compositorBounds?.left ?? 0.0) - forwardedInitialLeft;
@@ -180,32 +444,61 @@ extension _PocketSystemHostNavigation on _PocketSystemHostState {
         final width = event.params['width'] is num
             ? math.max(1.0, (event.params['width'] as num).toDouble())
             : 390.0;
-        final velocity = event.params['velocity'] is num
+        final rawVelocity = event.params['velocity'] is num
             ? (event.params['velocity'] as num).toDouble()
             : 0.0;
         final effectiveDx = math.max(0.0, rawDx + shiftX);
         forwardedPeakDx = math.max(forwardedPeakDx, effectiveDx);
+        final nowUs = forwardedClock.elapsedMicroseconds;
+        forwardedSamples.add((us: nowUs, dx: effectiveDx));
+        while (forwardedSamples.length > 8) {
+          forwardedSamples.removeAt(0);
+        }
+        var effectiveVelocity = rawVelocity;
+        if (shiftX.abs() > 0.5) {
+          final cutoffUs = math.max(0, nowUs - 120000);
+          ({int us, double dx})? base;
+          for (final sample in forwardedSamples) {
+            if (sample.us >= cutoffUs && nowUs - sample.us >= 4000) {
+              base = sample;
+              break;
+            }
+          }
+          if (base != null) {
+            effectiveVelocity =
+                (effectiveDx - base.dx) * 1000000.0 / (nowUs - base.us);
+          } else if (effectiveDx >= forwardedPrevDx - 1.0) {
+            effectiveVelocity = math.max(0.0, rawVelocity);
+          }
+        }
+        forwardedPrevDx = effectiveDx;
         final effectiveProgress = (effectiveDx / width).clamp(0.0, 1.0);
         final adjusted = <String, dynamic>{
           ...event.params,
           'dx': effectiveDx,
           'progress': effectiveProgress,
+          if (shiftX.abs() > 0.5) 'velocity': effectiveVelocity,
         };
-        if (phase == 'end' && shiftX.abs() > 0.5) {
-          final reversed =
-              effectiveDx < forwardedPeakDx - 10.0 || velocity < -60.0;
-          if (reversed) {
-            adjusted['commit'] = false;
-          } else if (effectiveProgress > 0.5 ||
-              (effectiveDx >= 24.0 && velocity >= 260.0) ||
-              (effectiveDx + velocity * 0.22 > width * 0.45 &&
-                  velocity >= 180.0)) {
-            adjusted['commit'] = true;
-          }
+        if (phase == 'end' &&
+            (shiftX.abs() > 0.5 || event.params['commit'] is! bool)) {
+          adjusted['velocity'] = effectiveVelocity;
+          adjusted['commit'] = _computeBackGestureCommit(
+            dx: effectiveDx,
+            peakDx: forwardedPeakDx,
+            width: width,
+            startX: forwardedStartX,
+            velocity: effectiveVelocity,
+            origin: forwardedOrigin,
+          );
         }
         if (phase == 'end' || phase == 'cancel') {
           forwardedGestureId = null;
           forwardedPeakDx = 0.0;
+          forwardedPrevDx = 0.0;
+          forwardedSamples.clear();
+          forwardedClock
+            ..stop()
+            ..reset();
         }
         _updateBackGesture(adjusted);
       }

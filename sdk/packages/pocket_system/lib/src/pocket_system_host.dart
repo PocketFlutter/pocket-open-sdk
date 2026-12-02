@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/gestures.dart' show VelocityTracker;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemNavigator, rootBundle;
@@ -337,6 +338,23 @@ final class PocketSystemHostController extends ChangeNotifier {
   void _updateBackGesture(Map<String, dynamic> input) =>
       _owner?._updateBackGesture(input);
 
+  void _handleHostPointerDown(
+    PointerDownEvent event, {
+    required double hostWidth,
+  }) => _owner?._onHostPointerDown(event, hostWidth: hostWidth);
+
+  void _handleHostPointerMove(PointerMoveEvent event) =>
+      _owner?._onHostPointerMove(event);
+
+  void _handleHostPointerUp(PointerUpEvent event) =>
+      _owner?._onHostPointerUp(event);
+
+  void _handleHostPointerCancel(PointerCancelEvent event) =>
+      _owner?._onHostPointerCancel(event);
+
+  void _cancelForwardedPointerGesture() =>
+      _owner?._cancelForwardedPointerGesture();
+
   void _attach(_PocketSystemHostState owner) {
     if (_owner != null && !identical(_owner, owner)) {
       throw StateError('PocketSystemHostController is already attached');
@@ -468,6 +486,24 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
   Future<bool>? _activeBackRequest;
 
   _NativeBackGesture? _backGesture;
+
+  final Set<int> _activeHostPointers = <int>{};
+
+  int? _primaryHostPointer;
+
+  Offset? _primaryHostPointerDown;
+
+  Offset? _primaryHostPointerPos;
+
+  double _primaryHostPointerStartLocalX = 0.0;
+
+  double _primaryHostPointerHostWidth = 390.0;
+
+  VelocityTracker? _primaryHostPointerVelocity;
+
+  _ForwardedPointerGesture? _forwardedPointerGesture;
+
+  String? _completedForwardedGestureId;
 
   Future<void>? _configurationFuture;
 
@@ -731,6 +767,12 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
   @override
   void dispose() {
     _disposed = true;
+    _activeHostPointers.clear();
+    _forwardedPointerGesture = null;
+    _primaryHostPointer = null;
+    _primaryHostPointerDown = null;
+    _primaryHostPointerPos = null;
+    _primaryHostPointerVelocity = null;
     _openPlatformSessions?.clear();
     _updateNativeExitRouteListeners(null);
     for (final cancellation in _miniAppUpdateCancellations.toList()) {

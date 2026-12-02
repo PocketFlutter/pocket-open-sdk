@@ -239,30 +239,23 @@ extension _PocketViewStateEventsAndPointer on _PocketViewState {
       _keyboardFocusNode.requestFocus();
     }
 
-    // Mouse hover and some trackpad streams produce move events without a
-    // preceding down. The native input contract only accepts move/up/cancel
-    // events for an active contact, so ignore those host-only events while
-    // forwarding every event belonging to a real contact. A down allocates a
-    // free native slot; the ninth simultaneous contact is ignored until a
-    // previous slot is released.
+    // A pointer route remains attached to Listener after an active contact moves
+    // outside the render box (for example dragging past the right bezel or left
+    // of a sliding child surface). Reject out-of-bounds down events before
+    // allocating a slot, and keep active move/up events on the same slot with
+    // clamped viewport coordinates rather than prematurely cancelling the drag.
+    final leftViewport =
+        rawX < 0 || rawX > frameWidth || rawY < 0 || rawY > frameHeight;
     int? slot = _pointerSlots[id];
     if (phase == 'down') {
-      if (slot != null) return false;
+      if (slot != null || leftViewport) return false;
       slot = _freePointerSlot();
       if (slot == null) return false;
     } else if (slot == null) {
       return false;
     }
 
-    // A pointer route remains attached to Listener after the contact leaves
-    // the render box. Native hit testing must never receive out-of-viewport
-    // coordinates: turn the first out-of-bounds move/up into one clamped
-    // cancel, then retire the contact so later host events are ignored.
-    final leftViewport =
-        rawX < 0 || rawX > frameWidth || rawY < 0 || rawY > frameHeight;
-    final outgoingPhase = (phase == 'move' || phase == 'up') && leftViewport
-        ? 'cancel'
-        : phase;
+    final outgoingPhase = phase;
     final x = rawX.clamp(0.0, frameWidth).toDouble();
     final y = rawY.clamp(0.0, frameHeight).toDouble();
     // The numeric duplex path is the hot path for drag/move events. Build the

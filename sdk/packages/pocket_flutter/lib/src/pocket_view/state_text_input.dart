@@ -1,6 +1,11 @@
 part of '../pocket_view.dart';
 
+final Expando<_PocketTextInputState> _deferredComposingTextUpdates =
+    Expando<_PocketTextInputState>('pocketDeferredComposingTextUpdates');
+
 extension _PocketViewStateTextInput on _PocketViewState {
+  bool _hasActiveComposingRange(TextEditingValue value) =>
+      value.composing.isValid && !value.composing.isCollapsed;
   void _syncTextController(
     TextEditingController controller,
     _PocketTextInputState state,
@@ -238,7 +243,24 @@ extension _PocketViewStateTextInput on _PocketViewState {
       fallback: controller.value,
       isOpen: false,
     );
-    _syncTextController(controller, state);
+    final shouldDeferForComposing =
+        !staleValue &&
+        isJsCommand &&
+        state.hasExplicitTextOrSelection &&
+        _hasActiveComposingRange(controller.value) &&
+        !_hasActiveComposingRange(state.value);
+    if (shouldDeferForComposing) {
+      if (state.value.text == controller.value.text) {
+        _deferredComposingTextUpdates[controller] = null;
+      } else {
+        _deferredComposingTextUpdates[controller] = state;
+      }
+    } else {
+      if (state.hasExplicitTextOrSelection && !staleValue) {
+        _deferredComposingTextUpdates[controller] = null;
+      }
+      _syncTextController(controller, state);
+    }
     if (incomingRevision != null &&
         (isJsCommand || incomingRevision >= _textInputRevision)) {
       _textInputRevision = math.max(_textInputRevision, incomingRevision);
@@ -324,6 +346,19 @@ extension _PocketViewStateTextInput on _PocketViewState {
     final controller = _textInputController;
     if (id == null || controller == null) return;
     final value = controller.value;
+    final deferred = _deferredComposingTextUpdates[controller];
+    if (deferred != null) {
+      if (_hasActiveComposingRange(value)) {
+        // A newer programmatic JS replacement is pending commit; do not emit
+        // provisional preedit stamped with the newer _textInputJsRevision or it
+        // will overwrite the authoritative JS state before commit.
+        return;
+      }
+      _deferredComposingTextUpdates[controller] = null;
+      _syncTextController(controller, deferred);
+      _textInputRevision++;
+      return;
+    }
     _textInputRevision++;
     _controller.send(
       method: 'textInput.edit',
@@ -342,6 +377,12 @@ extension _PocketViewStateTextInput on _PocketViewState {
     final id = _textInputId;
     final controller = _textInputController;
     if (id == null || controller == null) return;
+    final deferred = _deferredComposingTextUpdates[controller];
+    if (deferred != null) {
+      _deferredComposingTextUpdates[controller] = null;
+      _syncTextController(controller, deferred);
+      _textInputRevision++;
+    }
     final value = controller.value;
     _controller.send(
       method: 'textInput.submit',
@@ -411,6 +452,9 @@ extension _PocketViewStateTextInput on _PocketViewState {
     _suppressTextInputFocusEvents = true;
     focusNode?.unfocus();
     _suppressTextInputFocusEvents = false;
+    if (controller != null) {
+      _deferredComposingTextUpdates[controller] = null;
+    }
     controller?.dispose();
     focusNode?.dispose();
     _outsideTextInputPointerOrigins.clear();
