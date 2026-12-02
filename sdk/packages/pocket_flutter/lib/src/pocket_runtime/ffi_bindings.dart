@@ -68,6 +68,28 @@ typedef _LoadBytecodeFilesDart =
       Pointer<Utf8> bytecodePath,
       Pointer<Utf8> pakPath,
     );
+typedef _LoadBytecodeBundleFilesNative =
+    Int32 Function(
+      Pointer<Void>,
+      Pointer<Pointer<Utf8>> depBytecodePaths,
+      UintPtr depBytecodeCount,
+      Pointer<Utf8> appBytecodePath,
+      Pointer<Pointer<Utf8>> depPakPaths,
+      UintPtr depPakCount,
+      Pointer<Utf8> appPakPath,
+    );
+typedef _LoadBytecodeBundleFilesDart =
+    int Function(
+      Pointer<Void>,
+      Pointer<Pointer<Utf8>> depBytecodePaths,
+      int depBytecodeCount,
+      Pointer<Utf8> appBytecodePath,
+      Pointer<Pointer<Utf8>> depPakPaths,
+      int depPakCount,
+      Pointer<Utf8> appPakPath,
+    );
+typedef _BindingGenerationNative = Uint32 Function();
+typedef _BindingGenerationDart = int Function();
 typedef _FrameBinaryNative =
     Pointer<Uint8> Function(
       Pointer<Void>,

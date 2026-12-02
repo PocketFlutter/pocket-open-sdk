@@ -8,3 +8,9 @@ export 'src/pocket_open_platform_plugin.dart';
 export 'src/pocket_plugin.dart';
 export 'src/pocket_runtime_contracts.dart';
 export 'src/pocket_stream.dart';
+export 'package:pocket_flutter/pocket_flutter.dart'
+    show
+        PocketHostBaselineIdentity,
+        PocketResolvedRuntimeDep,
+        PocketResolvedRuntimeDeps,
+        PocketRuntimeDepResolver;

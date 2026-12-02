@@ -406,6 +406,10 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
       pakAsset: config.pakAsset,
       showDebugFps: config.showFps,
       packageSource: session.active?.source,
+      runtimeDepResolver: config.runtimeDepResolver,
+      hostBaseline: config.hostBaseline,
+      runtimeDepVersionOverrides: config.runtimeDepVersionOverrides,
+      forceBaselineRuntimeDepsOnly: config.forceBaselineRuntimeDepsOnly,
       initialEvents: session.initialEvents,
       onPerformanceSample: (sample) {
         if (epoch == session.generation) session.onPerformanceSample(sample);

@@ -47,6 +47,8 @@ final class PocketPackage {
       for (final name in manifest.payload.assets.keys)
         name: path.join(directory.path, 'loose-assets', name),
     },
+    runtimeDependencies: manifest.payload.guestManifest.runtimeDependencies,
+    resourceDependencies: manifest.payload.guestManifest.resourceDependencies,
   );
 
   Future<PocketPackageArtifact> readArtifact() async {

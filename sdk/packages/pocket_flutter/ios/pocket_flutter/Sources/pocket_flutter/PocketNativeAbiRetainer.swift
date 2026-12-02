@@ -1,14 +1,15 @@
 import Foundation
 
-// Force-retains the 50 production C ABI entry points from `libpocket_flutter.a`
+// Force-retains the 52 production C ABI entry points from `libpocket_flutter.a`
 // so `ld -dead_strip` in Release / TestFlight / App Store archives preserves
 // every symbol resolved dynamically by `dart:ffi` (`DynamicLibrary.process()`)
 // without retaining internal `pocket_worker_*` or legacy JSON test helpers.
 //
 // In addition, `PocketNativeAbiBridge` exposes a synchronous Objective-C
-// lookup table of those 50 link-time addresses so Dart FFI remains immune even
+// lookup table of those 52 link-time addresses so Dart FFI remains immune even
 // when a host Runner Release archive uses `STRIP_STYLE = all`.
 
+@_silgen_name("pocket_binding_generation") private func _sym_pocket_binding_generation()
 @_silgen_name("pocket_bytecode_runtime_abi") private func _sym_pocket_bytecode_runtime_abi()
 @_silgen_name("pocket_complete_worker_http_request") private func _sym_pocket_complete_worker_http_request()
 @_silgen_name("pocket_configure_compositor") private func _sym_pocket_configure_compositor()
@@ -39,6 +40,7 @@ import Foundation
 @_silgen_name("pocket_last_frame_stage_timings_us") private func _sym_pocket_last_frame_stage_timings_us()
 @_silgen_name("pocket_load") private func _sym_pocket_load()
 @_silgen_name("pocket_load_bytecode") private func _sym_pocket_load_bytecode()
+@_silgen_name("pocket_load_bytecode_bundle_files") private func _sym_pocket_load_bytecode_bundle_files()
 @_silgen_name("pocket_load_bytecode_files") private func _sym_pocket_load_bytecode_files()
 @_silgen_name("pocket_load_files") private func _sym_pocket_load_files()
 @_silgen_name("pocket_next_wake_delay_ms") private func _sym_pocket_next_wake_delay_ms()
@@ -78,6 +80,7 @@ enum PocketNativeAbiRetainer {
   // Process-lifetime flat table of (cStringNamePtr, functionPtr) Int pairs.
   private static let abiTable: (address: Int, count: Int) = {
     let entries: [(StaticString, UnsafeRawPointer)] = [
+      ("pocket_binding_generation", unsafeBitCast(_sym_pocket_binding_generation as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_bytecode_runtime_abi", unsafeBitCast(_sym_pocket_bytecode_runtime_abi as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_complete_worker_http_request", unsafeBitCast(_sym_pocket_complete_worker_http_request as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_configure_compositor", unsafeBitCast(_sym_pocket_configure_compositor as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
@@ -108,6 +111,7 @@ enum PocketNativeAbiRetainer {
       ("pocket_last_frame_stage_timings_us", unsafeBitCast(_sym_pocket_last_frame_stage_timings_us as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_load", unsafeBitCast(_sym_pocket_load as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_load_bytecode", unsafeBitCast(_sym_pocket_load_bytecode as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_load_bytecode_bundle_files", unsafeBitCast(_sym_pocket_load_bytecode_bundle_files as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_load_bytecode_files", unsafeBitCast(_sym_pocket_load_bytecode_files as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_load_files", unsafeBitCast(_sym_pocket_load_files as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_next_wake_delay_ms", unsafeBitCast(_sym_pocket_next_wake_delay_ms as @convention(c) () -> Void, to: UnsafeRawPointer.self)),

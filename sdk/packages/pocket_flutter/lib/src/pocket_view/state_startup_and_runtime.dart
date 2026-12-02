@@ -332,6 +332,25 @@ extension _PocketViewStateStartupAndRuntime on _PocketViewState {
     if (packageSource != null) {
       if (packageSource.entryFormat == 'quickjs-bytecode' ||
           packageSource.entryFormat == 'bytecode') {
+        final effectiveRuntimeDeps = widget.runtimeDependencies.isNotEmpty
+            ? widget.runtimeDependencies
+            : packageSource.runtimeDependencies;
+        final effectiveResourceDeps = widget.resourceDependencies.isNotEmpty
+            ? widget.resourceDependencies
+            : packageSource.resourceDependencies;
+        if (effectiveRuntimeDeps.isNotEmpty &&
+            widget.runtimeDepResolver != null &&
+            runtime is PocketBundledBytecodeRuntime) {
+          return _loadBytecodeFilesWithRuntimeDeps(
+            runtime as PocketBundledBytecodeRuntime,
+            bytecodeRuntime: runtime,
+            appBytecodePath: packageSource.entryPath,
+            appPakPath: packageSource.pakPath,
+            runtimeDependencies: effectiveRuntimeDeps,
+            resourceDependencies: effectiveResourceDeps,
+            expectedRuntimeAbi: packageSource.runtimeAbi,
+          );
+        }
         if (runtime is FfiPocketRuntime) {
           return runtime.loadBytecodeFiles(
             bytecodePath: packageSource.entryPath,
@@ -429,7 +448,125 @@ extension _PocketViewStateStartupAndRuntime on _PocketViewState {
     final bytes = await bytesFuture;
     final metadata = await metadataFuture;
     final pak = await pakFuture;
+    if (widget.runtimeDepResolver != null &&
+        runtime is PocketBundledBytecodeRuntime &&
+        pak != null) {
+      final parsedMeta = PocketBytecodeMetadata.fromJsonString(metadata);
+      final effectiveRuntimeDeps = widget.runtimeDependencies.isNotEmpty
+          ? widget.runtimeDependencies
+          : parsedMeta.runtimeDependencies;
+      final effectiveResourceDeps = widget.resourceDependencies.isNotEmpty
+          ? widget.resourceDependencies
+          : parsedMeta.resourceDependencies;
+      if (effectiveRuntimeDeps.isNotEmpty) {
+        _validateBundledBytecodeMetadata(parsedMeta, bytes, runtime);
+        final tempDir = await Directory.systemTemp.createTemp('pocket_rt_app_');
+        try {
+          final appQjbcFile = File('${tempDir.path}/app.qjbc');
+          final appPakFile = File('${tempDir.path}/app.pak');
+          await appQjbcFile.writeAsBytes(bytes, flush: true);
+          await appPakFile.writeAsBytes(pak, flush: true);
+          return await _loadBytecodeFilesWithRuntimeDeps(
+            runtime as PocketBundledBytecodeRuntime,
+            bytecodeRuntime: runtime,
+            appBytecodePath: appQjbcFile.path,
+            appPakPath: appPakFile.path,
+            runtimeDependencies: effectiveRuntimeDeps,
+            resourceDependencies: effectiveResourceDeps,
+            expectedRuntimeAbi: parsedMeta.runtimeAbi,
+          );
+        } finally {
+          try {
+            if (await tempDir.exists()) await tempDir.delete(recursive: true);
+          } catch (_) {}
+        }
+      }
+    }
     return _loadBytecodePayload(runtime, bytes, metadata, pak);
+  }
+
+  void _validateBundledBytecodeMetadata(
+    PocketBytecodeMetadata metadata,
+    Uint8List bytes,
+    PocketRuntime runtime,
+  ) {
+    if (metadata.entryFormat != 'quickjs-bytecode' ||
+        metadata.kind != 'script' ||
+        metadata.formatVersion != 1 ||
+        metadata.bindingGeneration <= 0 ||
+        metadata.tickHz != widget.tickHz ||
+        metadata.bytecodeBytes != bytes.length) {
+      throw const PocketRuntimeException(
+        'bytecode metadata does not match host entry',
+      );
+    }
+    final actualAbi = runtime.actualAbi;
+    if (actualAbi != null && actualAbi != metadata.runtimeAbi) {
+      throw PocketRuntimeException(
+        'bytecode runtimeAbi mismatch: package=${metadata.runtimeAbi} host=$actualAbi',
+      );
+    }
+    if (metadata.fonts == 'host' &&
+        runtime is FfiPocketRuntime &&
+        !runtime.hasHostFonts) {
+      throw const PocketRuntimeException(
+        'bytecode package requires host-native fonts (text.layout.native), but host font metrics are not installed',
+      );
+    }
+  }
+
+  Future<PocketFrame> _loadBytecodeFilesWithRuntimeDeps(
+    PocketBundledBytecodeRuntime bundledRuntime, {
+    required PocketRuntime bytecodeRuntime,
+    required String appBytecodePath,
+    required String appPakPath,
+    required Map<String, String> runtimeDependencies,
+    required Map<String, String> resourceDependencies,
+    String? expectedRuntimeAbi,
+  }) async {
+    final resolver = widget.runtimeDepResolver!;
+    final baseline =
+        widget.hostBaseline ??
+        PocketHostBaselineIdentity(
+          hostSdkVersion: kPocketHostSdkVersion,
+          bytecodeAbi: bytecodeRuntime.actualAbi ?? kPocketHostBytecodeAbi,
+          bindingGeneration: bundledRuntime.bindingGeneration ?? 12,
+        );
+    final resolved = await resolver.resolveForDependencies(
+      runtimeDependencies,
+      resourceDependencies: resourceDependencies,
+      hostBaseline: baseline,
+      versionOverrides: widget.runtimeDepVersionOverrides,
+      forceBaselineOnly: widget.forceBaselineRuntimeDepsOnly,
+    );
+    try {
+      return await bundledRuntime.loadBytecodeBundleFiles(
+        depBytecodePaths: resolved.bytecodePaths,
+        appBytecodePath: appBytecodePath,
+        depPakPaths: resolved.resourcePakPaths,
+        appPakPath: appPakPath,
+        expectedRuntimeAbi: expectedRuntimeAbi,
+      );
+    } catch (error) {
+      if (!resolved.usedHotUpdate || widget.forceBaselineRuntimeDepsOnly) {
+        rethrow;
+      }
+      await resolver.reportFailure(resolved, error);
+      final fallback = await resolver.resolveForDependencies(
+        runtimeDependencies,
+        resourceDependencies: resourceDependencies,
+        hostBaseline: baseline,
+        versionOverrides: widget.runtimeDepVersionOverrides,
+        forceBaselineOnly: true,
+      );
+      return await bundledRuntime.loadBytecodeBundleFiles(
+        depBytecodePaths: fallback.bytecodePaths,
+        appBytecodePath: appBytecodePath,
+        depPakPaths: fallback.resourcePakPaths,
+        appPakPath: appPakPath,
+        expectedRuntimeAbi: expectedRuntimeAbi,
+      );
+    }
   }
 
   PocketFrame _loadBytecodePayload(

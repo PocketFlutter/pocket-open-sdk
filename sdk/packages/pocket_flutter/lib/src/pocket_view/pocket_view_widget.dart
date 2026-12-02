@@ -42,6 +42,12 @@ class PocketView extends StatefulWidget {
     this.jsSource,
     this.pakBytes,
     this.packageSource,
+    this.runtimeDepResolver,
+    this.hostBaseline,
+    this.runtimeDependencies = const <String, String>{},
+    this.resourceDependencies = const <String, String>{},
+    this.runtimeDepVersionOverrides,
+    this.forceBaselineRuntimeDepsOnly = false,
     this.auxiliaryViewport,
     this.displayGeometry,
     this.initialEvents = const <Map<String, dynamic>>[],
@@ -257,6 +263,25 @@ class PocketView extends StatefulWidget {
   /// optional pocket_load_files ABI; injected/older runtimes fall back to
   /// reading these two files and calling PocketRuntime.load.
   final PocketPackageSource? packageSource;
+
+  /// Optional Layer 1-2 shared dependency resolver (implemented by `pocket_updates`).
+  final PocketRuntimeDepResolver? runtimeDepResolver;
+
+  /// Layer 3-4 host baseline identity used to gate Layer 1-2 hot updates.
+  final PocketHostBaselineIdentity? hostBaseline;
+
+  /// Explicit Layer 1 shared bytecode dependency ranges when not supplied in
+  /// `packageSource` or `bytecodeMetadata`.
+  final Map<String, String> runtimeDependencies;
+
+  /// Explicit Layer 2 shared resource pack ranges.
+  final Map<String, String> resourceDependencies;
+
+  /// Optional version pins/overrides (e.g. from signed `platform-catalog`).
+  final Map<String, String>? runtimeDepVersionOverrides;
+
+  /// Forces resolution against bundled baseline dependencies only.
+  final bool forceBaselineRuntimeDepsOnly;
 
   /// Optional logical viewport for PocketJS's second DrawList output.
   ///

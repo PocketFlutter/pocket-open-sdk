@@ -76,6 +76,8 @@ let package = Package(
                     "-Xlinker", "-u", "-Xlinker", "_pocket_frame_delta_binary_v2",
                     "-Xlinker", "-u", "-Xlinker", "_pocket_send_binary",
                     "-Xlinker", "-u", "-Xlinker", "_pocket_load_bytecode",
+                    "-Xlinker", "-u", "-Xlinker", "_pocket_load_bytecode_bundle_files",
+                    "-Xlinker", "-u", "-Xlinker", "_pocket_binding_generation",
                     "-Xlinker", "-u", "-Xlinker", "_pocket_configure_worker",
                     "-Xlinker", "-u", "-Xlinker", "_pocket_register_worker_http_bridge",
                     "-Xlinker", "-u", "-Xlinker", "_pocket_complete_worker_http_request",

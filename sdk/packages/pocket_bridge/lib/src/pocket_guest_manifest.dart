@@ -14,6 +14,8 @@ final class PocketGuestManifest {
     this.requiredPermissions = const <String>{},
     this.optionalPermissions = const <String>{},
     this.memoryLimits = const PocketMemoryLimits(),
+    this.runtimeDependencies = const <String, String>{},
+    this.resourceDependencies = const <String, String>{},
   });
 
   factory PocketGuestManifest.fromJson(Object? value) {
@@ -58,6 +60,14 @@ final class PocketGuestManifest {
       memoryLimits: json.containsKey('memory')
           ? PocketMemoryLimits.fromJson(json['memory'])
           : const PocketMemoryLimits(),
+      runtimeDependencies: _readDepMap(
+        json['runtimeDependencies'],
+        'runtimeDependencies',
+      ),
+      resourceDependencies: _readDepMap(
+        json['resourceDependencies'],
+        'resourceDependencies',
+      ),
     );
   }
 
@@ -69,6 +79,8 @@ final class PocketGuestManifest {
   final Set<String> requiredPermissions;
   final Set<String> optionalPermissions;
   final PocketMemoryLimits memoryLimits;
+  final Map<String, String> runtimeDependencies;
+  final Map<String, String> resourceDependencies;
 
   Set<String> get declaredCapabilities => <String>{
     ...requiredCapabilities,
@@ -91,7 +103,37 @@ final class PocketGuestManifest {
         'requires': requiredPermissions.toList()..sort(),
         'optional': optionalPermissions.toList()..sort(),
       },
+    if (runtimeDependencies.isNotEmpty)
+      'runtimeDependencies': _sortedStringMap(runtimeDependencies),
+    if (resourceDependencies.isNotEmpty)
+      'resourceDependencies': _sortedStringMap(resourceDependencies),
   };
+
+  static Map<String, String> _sortedStringMap(Map<String, String> input) {
+    final sorted = <String, String>{};
+    for (final key in input.keys.toList()..sort()) {
+      sorted[key] = input[key]!;
+    }
+    return sorted;
+  }
+
+  static Map<String, String> _readDepMap(Object? value, String field) {
+    if (value == null) return const <String, String>{};
+    if (value is! Map) throw FormatException('$field must be an object');
+    final result = <String, String>{};
+    for (final entry in value.entries) {
+      final key = entry.key;
+      final range = entry.value;
+      if (key is! String ||
+          key.trim().isEmpty ||
+          range is! String ||
+          range.trim().isEmpty) {
+        throw FormatException('$field entries must map non-empty strings');
+      }
+      result[key.trim()] = range.trim();
+    }
+    return Map<String, String>.unmodifiable(result);
+  }
 
   static Map<String, dynamic> _asObject(Object value, String field) {
     if (value is! Map) throw FormatException('$field must be an object');

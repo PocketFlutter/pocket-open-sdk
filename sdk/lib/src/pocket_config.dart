@@ -44,6 +44,10 @@ final class PocketAppConfig {
     this.disallowWorker = false,
     this.bootstrapMetadataJson,
     this.bootstrapManifestJson,
+    this.runtimeDepResolver,
+    this.hostBaseline,
+    this.runtimeDepVersionOverrides,
+    this.forceBaselineRuntimeDepsOnly = false,
   });
 
   factory PocketAppConfig.remote({
@@ -160,6 +164,18 @@ final class PocketAppConfig {
   /// boundary log persistence.
   final PocketDiagnosticsSink? diagnostics;
 
+  /// Optional shared Layer 1-2 dependency resolver gated to Layer 3-4 host baseline.
+  final PocketRuntimeDepResolver? runtimeDepResolver;
+
+  /// Layer 3-4 host baseline identity for filtering Layer 1-2 hot updates.
+  final PocketHostBaselineIdentity? hostBaseline;
+
+  /// Optional version pins/overrides applied during runtime dep resolution.
+  final Map<String, String>? runtimeDepVersionOverrides;
+
+  /// Forces resolution to bundled baseline dependencies only.
+  final bool forceBaselineRuntimeDepsOnly;
+
   /// Copy this config while replacing extensions or the memory allowance.
   ///
   /// The constructor below is the single field-preserving copy boundary used
@@ -185,6 +201,10 @@ final class PocketAppConfig {
     PocketGuestSecurityPolicy? guestSecurity,
     Iterable<String>? capabilityCeiling,
     bool? disallowWorker,
+    PocketRuntimeDepResolver? runtimeDepResolver,
+    PocketHostBaselineIdentity? hostBaseline,
+    Map<String, String>? runtimeDepVersionOverrides,
+    bool? forceBaselineRuntimeDepsOnly,
   }) => PocketAppConfig(
     appId: appId,
     bytecodeAsset: bytecodeAsset,
@@ -223,6 +243,12 @@ final class PocketAppConfig {
     disallowWorker: disallowWorker ?? this.disallowWorker,
     bootstrapMetadataJson: bootstrapMetadataJson ?? this.bootstrapMetadataJson,
     bootstrapManifestJson: bootstrapManifestJson ?? this.bootstrapManifestJson,
+    runtimeDepResolver: runtimeDepResolver ?? this.runtimeDepResolver,
+    hostBaseline: hostBaseline ?? this.hostBaseline,
+    runtimeDepVersionOverrides:
+        runtimeDepVersionOverrides ?? this.runtimeDepVersionOverrides,
+    forceBaselineRuntimeDepsOnly:
+        forceBaselineRuntimeDepsOnly ?? this.forceBaselineRuntimeDepsOnly,
   );
 
   /// Attach compiled providers without changing the app's assets or policy.
@@ -265,6 +291,12 @@ final class PocketAppConfig {
     disallowWorker: disallowWorker || policy.disallowWorker,
     bootstrapMetadataJson: bootstrapMetadataJson,
     bootstrapManifestJson: bootstrapManifestJson,
+    runtimeDepResolver: policy.runtimeDepResolver ?? runtimeDepResolver,
+    hostBaseline: policy.hostBaseline ?? hostBaseline,
+    runtimeDepVersionOverrides:
+        policy.runtimeDepVersionOverrides ?? runtimeDepVersionOverrides,
+    forceBaselineRuntimeDepsOnly:
+        forceBaselineRuntimeDepsOnly || policy.forceBaselineRuntimeDepsOnly,
   );
 
   void validate() {
@@ -338,7 +370,11 @@ final class PocketAppConfig {
           setEquals(workerHttpOrigins, other.workerHttpOrigins) &&
           setEquals(allowedPermissions, other.allowedPermissions) &&
           listEquals(pluginFactories, other.pluginFactories) &&
-          setEquals(additionalCapabilities, other.additionalCapabilities);
+          setEquals(additionalCapabilities, other.additionalCapabilities) &&
+          runtimeDepResolver == other.runtimeDepResolver &&
+          hostBaseline == other.hostBaseline &&
+          mapEquals(runtimeDepVersionOverrides, other.runtimeDepVersionOverrides) &&
+          forceBaselineRuntimeDepsOnly == other.forceBaselineRuntimeDepsOnly;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -376,5 +412,15 @@ final class PocketAppConfig {
     Object.hashAllUnordered(allowedPermissions),
     Object.hashAll(pluginFactories),
     Object.hashAllUnordered(additionalCapabilities),
+    runtimeDepResolver,
+    hostBaseline,
+    runtimeDepVersionOverrides == null
+        ? null
+        : Object.hashAllUnordered(
+            runtimeDepVersionOverrides!.entries.map(
+              (e) => Object.hash(e.key, e.value),
+            ),
+          ),
+    forceBaselineRuntimeDepsOnly,
   ]);
 }

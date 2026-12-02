@@ -76,6 +76,20 @@ abstract interface class PocketBytecodeRuntime {
   String? get actualAbi;
 }
 
+/// Optional capability for loading topologically ordered shared Layer 1
+/// dependency bytecodes and Layer 2 overlay PAKs alongside a mini-app entry.
+abstract interface class PocketBundledBytecodeRuntime {
+  Future<PocketFrame> loadBytecodeBundleFiles({
+    required List<String> depBytecodePaths,
+    required String appBytecodePath,
+    List<String> depPakPaths = const <String>[],
+    required String appPakPath,
+    String? expectedRuntimeAbi,
+  });
+
+  int? get bindingGeneration;
+}
+
 extension PocketRuntimeBytecode on PocketRuntime {
   PocketFrame loadBytecode(
     Uint8List bytecode,
@@ -124,6 +138,8 @@ final class PocketBytecodeMetadata {
     this.sourceSha256,
     this.payloadSha256,
     this.fonts,
+    this.runtimeDependencies = const <String, String>{},
+    this.resourceDependencies = const <String, String>{},
   });
 
   factory PocketBytecodeMetadata.fromJsonString(String source) {
@@ -177,7 +193,22 @@ final class PocketBytecodeMetadata {
           ? field('payloadSha256') as String
           : null,
       fonts: rawFonts as String?,
+      runtimeDependencies: _optionalStringMap(field('runtimeDependencies')),
+      resourceDependencies: _optionalStringMap(field('resourceDependencies')),
     );
+  }
+
+  static Map<String, String> _optionalStringMap(Object? raw) {
+    if (raw is! Map) return const <String, String>{};
+    final out = <String, String>{};
+    for (final entry in raw.entries) {
+      if (entry.key is String && entry.value is String) {
+        final k = (entry.key as String).trim();
+        final v = (entry.value as String).trim();
+        if (k.isNotEmpty && v.isNotEmpty) out[k] = v;
+      }
+    }
+    return Map<String, String>.unmodifiable(out);
   }
 
   final String entryFormat;
@@ -191,6 +222,8 @@ final class PocketBytecodeMetadata {
   final String? sourceSha256;
   final String? payloadSha256;
   final String? fonts;
+  final Map<String, String> runtimeDependencies;
+  final Map<String, String> resourceDependencies;
 }
 
 /// Drives a runtime with a fractional scheduler delta when the concrete host

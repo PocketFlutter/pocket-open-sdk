@@ -25,6 +25,7 @@ part 'pocket_runtime/interfaces_and_models.dart';
 part 'pocket_runtime/ffi_bindings.dart';
 part 'pocket_runtime/runtime_host_fonts_and_perf.dart';
 part 'pocket_runtime/runtime_frame_codec.dart';
+part 'pocket_runtime/runtime_bundle_loader.dart';
 part 'pocket_runtime/runtime_recording_and_trace.dart';
 part 'pocket_runtime/replay_runner.dart';
 part 'pocket_runtime/duplex_bindings.dart';
@@ -37,6 +38,7 @@ final class FfiPocketRuntime
         PocketWorkerRuntime,
         PocketOffloadRuntime,
         PocketBytecodeRuntime,
+        PocketBundledBytecodeRuntime,
         PocketBinaryDuplexRuntime {
   FfiPocketRuntime._({
     required DynamicLibrary library,
@@ -178,6 +180,14 @@ final class FfiPocketRuntime
   _LoadBytecodeFilesDart? _loadBytecodeFiles;
 
   bool _loadBytecodeFilesLookedUp = false;
+
+  _LoadBytecodeBundleFilesDart? _loadBytecodeBundleFiles;
+
+  bool _loadBytecodeBundleFilesLookedUp = false;
+
+  int? _cachedBindingGeneration;
+
+  bool _bindingGenerationLookedUp = false;
 
   _AbiDart? _actualAbi;
 
@@ -875,6 +885,24 @@ final class FfiPocketRuntime
   }) => _loadBytecodeFilesImpl(
     bytecodePath: bytecodePath,
     pakPath: pakPath,
+    expectedRuntimeAbi: expectedRuntimeAbi,
+  );
+
+  @override
+  int? get bindingGeneration => _lookupBindingGenerationImpl();
+
+  @override
+  Future<PocketFrame> loadBytecodeBundleFiles({
+    required List<String> depBytecodePaths,
+    required String appBytecodePath,
+    List<String> depPakPaths = const <String>[],
+    required String appPakPath,
+    String? expectedRuntimeAbi,
+  }) => _loadBytecodeBundleFilesImpl(
+    depBytecodePaths: depBytecodePaths,
+    appBytecodePath: appBytecodePath,
+    depPakPaths: depPakPaths,
+    appPakPath: appPakPath,
     expectedRuntimeAbi: expectedRuntimeAbi,
   );
 

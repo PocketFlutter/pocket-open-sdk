@@ -10,6 +10,8 @@ final class PocketPackageSource {
     this.entryFormat = 'bytecode',
     this.runtimeAbi,
     this.assetPaths = const <String, String>{},
+    this.runtimeDependencies = const <String, String>{},
+    this.resourceDependencies = const <String, String>{},
   });
 
   factory PocketPackageSource.fromJson(Object? value) {
@@ -26,6 +28,14 @@ final class PocketPackageSource {
             (k, v) => MapEntry(k, v.toString()),
           ) ??
           const <String, String>{},
+      runtimeDependencies: (json['runtimeDependencies'] as Map?)
+              ?.cast<String, dynamic>()
+              .map((k, v) => MapEntry(k, v.toString())) ??
+          const <String, String>{},
+      resourceDependencies: (json['resourceDependencies'] as Map?)
+              ?.cast<String, dynamic>()
+              .map((k, v) => MapEntry(k, v.toString())) ??
+          const <String, String>{},
     );
   }
 
@@ -37,6 +47,12 @@ final class PocketPackageSource {
   /// Optional paths for non-PAK resources. Package verification and update
   /// policy stay outside this renderer-only value object.
   final Map<String, String> assetPaths;
+
+  /// Optional declarative Layer 1 shared bytecode dependency constraints.
+  final Map<String, String> runtimeDependencies;
+
+  /// Optional declarative Layer 2 shared resource pack constraints.
+  final Map<String, String> resourceDependencies;
 
   String? pathForAsset(String asset) => assetPaths[asset];
 }

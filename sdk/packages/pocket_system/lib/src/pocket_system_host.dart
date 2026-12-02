@@ -17,7 +17,14 @@ import 'package:flutter/services.dart'
 import 'package:path_provider/path_provider.dart';
 import 'package:pocket_updates/pocket_updates.dart';
 import 'package:pocket_flutter/pocket_flutter.dart'
-    show PocketDisplayRegion, PocketGuestSecurityPolicy;
+    show
+        PocketDisplayRegion,
+        PocketGuestSecurityPolicy,
+        PocketHostBaselineIdentity,
+        PocketRuntimeDepResolver,
+        kPocketHostBytecodeAbi,
+        kPocketHostPackageVersions,
+        kPocketHostSdkVersion;
 import 'package:pocket_flutter/src/pocket_view.dart' show PocketViewCapture;
 
 import 'package:pocket_sdk/src/pocket_app.dart'
@@ -44,6 +51,7 @@ part 'pocket_system_host/host_open_platform.dart';
 part 'pocket_system_host/host_platform_catalog.dart';
 part 'pocket_system_host/host_platform_permit.dart';
 part 'pocket_system_host/host_instances_and_updates.dart';
+part 'pocket_system_host/host_runtime_deps.dart';
 part 'pocket_system_host/host_media_and_storage.dart';
 part 'pocket_system_host/back_and_plugins.dart';
 
@@ -72,6 +80,9 @@ final class PocketSystemHost extends StatefulWidget {
     this.viewportReferenceWidth,
     this.nativeEdgeExitEnabled = true,
     this.nativeExitRoute,
+    this.runtimeDepResolver,
+    this.hostBaseline,
+    this.runtimeDepVersionOverrides,
     @visibleForTesting this.platformUpdateRequestTimeoutForTesting,
     @visibleForTesting this.platformClockForTesting,
   });
@@ -114,6 +125,9 @@ final class PocketSystemHost extends StatefulWidget {
     double? viewportReferenceWidth,
     bool nativeEdgeExitEnabled = true,
     TransitionRoute<dynamic>? nativeExitRoute,
+    PocketRuntimeDepResolver? runtimeDepResolver,
+    PocketHostBaselineIdentity? hostBaseline,
+    Map<String, String>? runtimeDepVersionOverrides,
   }) {
     PocketAppConfig approveRoot(PocketAppConfig value) =>
         approveSystemUI?.call(value) ?? value;
@@ -187,6 +201,9 @@ final class PocketSystemHost extends StatefulWidget {
       viewportReferenceWidth: viewportReferenceWidth,
       nativeEdgeExitEnabled: nativeEdgeExitEnabled,
       nativeExitRoute: nativeExitRoute,
+      runtimeDepResolver: runtimeDepResolver,
+      hostBaseline: hostBaseline,
+      runtimeDepVersionOverrides: runtimeDepVersionOverrides,
     );
   }
 
@@ -256,6 +273,16 @@ final class PocketSystemHost extends StatefulWidget {
   /// Optional structured launch result callback invoked when the trusted
   /// SystemUI closes the host container or an unhandled Back leaves it.
   final ValueChanged<PocketSystemLaunchResult?>? onCloseWithResult;
+
+  /// Optional shared Layer 1-2 runtime dependency resolver passed to SystemUI
+  /// and every child mini-app (1P built-in, 3P downloaded, and on-demand).
+  final PocketRuntimeDepResolver? runtimeDepResolver;
+
+  /// Optional explicit Layer 3-4 host baseline identity.
+  final PocketHostBaselineIdentity? hostBaseline;
+
+  /// Optional global version pins/overrides applied across all mini-apps.
+  final Map<String, String>? runtimeDepVersionOverrides;
 
   /// Optional initial launch request injected into SystemUI at t=0 before its
   /// first frame.
@@ -551,6 +578,8 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
 
   int _systemUIGeneration = 0;
 
+  int _systemUiHotDepFailures = 0;
+
   bool _disposed = false;
 
   @override
@@ -609,24 +638,27 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
     final rootConfig =
         _diagnostics?.attach(recordedRootConfig, controls: true) ??
         recordedRootConfig;
-    final systemConfig = _ensureSystemCaps(
-      rootConfig,
-      openPlatformCapability: openPlatformConfig?.capability,
-    ).withPlugins(<PocketPluginFactory>[
-          ...rootConfig.pluginFactories,
-          if (openPlatformConfig != null)
-            (_) => openPlatformConfig.createSystemUIPlugin(),
-          (_) => _SystemRuntimePlugin(
-            this,
-            widget.systemUI.appId,
-            _systemUIInstance.session.generation,
-          ),
-          (_) => _PlatformProxyPlugin(
-            this,
-            _systemUIInstance,
-            _systemUIInstance.session.generation,
-          ),
-        ]);
+    final systemConfig = _attachRuntimeDepsConfig(
+      _ensureSystemCaps(
+        rootConfig,
+        openPlatformCapability: openPlatformConfig?.capability,
+      ).withPlugins(<PocketPluginFactory>[
+        ...rootConfig.pluginFactories,
+        if (openPlatformConfig != null)
+          (_) => openPlatformConfig.createSystemUIPlugin(),
+        (_) => _SystemRuntimePlugin(
+          this,
+          widget.systemUI.appId,
+          _systemUIInstance.session.generation,
+        ),
+        (_) => _PlatformProxyPlugin(
+          this,
+          _systemUIInstance,
+          _systemUIInstance.session.generation,
+        ),
+      ]),
+      isSystemUI: true,
+    );
     _systemUIInstance = _RuntimeInstance(
       instanceId: _systemInstanceId,
       appId: widget.systemUI.appId,
@@ -673,6 +705,7 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
       _systemUIInstance.session
           .initialize(cacheFirst: widget.cacheFirst)
           .catchError((Object error) {
+            _recordSystemUiRuntimeDepFailure();
             _systemUIInstance.startupError = error;
             final firstFrame = _systemUIInstance.firstFrame;
             if (firstFrame != null && !firstFrame.isCompleted) {

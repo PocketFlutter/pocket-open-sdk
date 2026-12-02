@@ -40,7 +40,11 @@ export 'package:pocket_flutter/pocket_flutter.dart'
         PocketReplayRunner,
         PocketRecordingReplay,
         PocketRecordingFormatException,
-        replayPocketRecording;
+        replayPocketRecording,
+        PocketHostBaselineIdentity,
+        PocketResolvedRuntimeDep,
+        PocketResolvedRuntimeDeps,
+        PocketRuntimeDepResolver;
 export 'package:pocket_bridge/pocket_bridge.dart'
     show
         PocketOpenPlatformHostConfig,
