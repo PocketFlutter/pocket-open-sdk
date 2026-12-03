@@ -635,9 +635,10 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
 
     final recordedRootConfig =
         _recordings?.attach(widget.systemUI, controls: true) ?? widget.systemUI;
-    final rootConfig =
-        _diagnostics?.attach(recordedRootConfig, controls: true) ??
-        recordedRootConfig;
+    final rootConfig = recordedRootConfig.diagnostics == null
+        ? (_diagnostics?.attach(recordedRootConfig, controls: true) ??
+              recordedRootConfig)
+        : recordedRootConfig;
     final systemConfig = _attachRuntimeDepsConfig(
       _ensureSystemCaps(
         rootConfig,

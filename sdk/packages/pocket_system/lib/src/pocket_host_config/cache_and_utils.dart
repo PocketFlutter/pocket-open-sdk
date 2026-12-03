@@ -594,3 +594,54 @@ bool _allowHttp(Uri uri, Set<String> allowed) {
   }
   return allowed.contains(uri.host);
 }
+
+PocketHostDebugConfig? _parseDebugConfig(
+  Map<String, dynamic> json, {
+  required Uri base,
+  required Set<String> normalizedAllowedHosts,
+}) {
+  final rawDebug = json['debug'];
+  final debugMap = rawDebug is Map ? Map<String, dynamic>.from(rawDebug) : null;
+  final rawCallback =
+      (debugMap != null ? _string(debugMap, 'logCallbackUrl') : null) ??
+      _string(json, 'POCKET_DEBUG_LOG_CALLBACK_URL');
+  Uri? callbackUrl;
+  if (rawCallback != null) {
+    final parsed = Uri.tryParse(rawCallback.trim());
+    if (parsed != null &&
+        parsed.hasScheme &&
+        (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+        parsed.host.isNotEmpty &&
+        parsed.userInfo.isEmpty &&
+        (parsed.scheme == 'https' ||
+            _allowHttp(parsed, normalizedAllowedHosts) ||
+            (base.scheme == 'http' &&
+                parsed.host.toLowerCase() == base.host.toLowerCase()))) {
+      callbackUrl = parsed;
+    }
+  }
+  final rawToken =
+      (debugMap != null ? _string(debugMap, 'logToken') : null) ??
+      _string(json, 'POCKET_DEBUG_LOG_TOKEN');
+  final logToken =
+      rawToken != null &&
+          rawToken.trim().isNotEmpty &&
+          rawToken.trim().length <= 256
+      ? rawToken.trim()
+      : null;
+  final rawProjectId = debugMap != null ? _string(debugMap, 'projectId') : null;
+  final projectId =
+      rawProjectId != null &&
+          rawProjectId.trim().isNotEmpty &&
+          rawProjectId.trim().length <= 128
+      ? rawProjectId.trim()
+      : null;
+  if (callbackUrl == null && logToken == null && projectId == null) {
+    return null;
+  }
+  return PocketHostDebugConfig(
+    logCallbackUrl: callbackUrl,
+    logToken: logToken,
+    projectId: projectId,
+  );
+}

@@ -75,6 +75,26 @@ final class PocketHostCatalogEntry {
   final String? rootPayloadSha256;
 }
 
+/// Optional LAN remote debug log callback metadata attached to host documents
+/// served from local development endpoints.
+@immutable
+final class PocketHostDebugConfig {
+  const PocketHostDebugConfig({
+    this.logCallbackUrl,
+    this.logToken,
+    this.projectId,
+  });
+
+  /// Target endpoint where debug log batches should be posted.
+  final Uri? logCallbackUrl;
+
+  /// Optional per-session header token (`X-Pocket-Debug-Token`).
+  final String? logToken;
+
+  /// Optional Studio project identifier associated with the logs.
+  final String? projectId;
+}
+
 final class PocketHostConfig {
   const PocketHostConfig({
     required this.source,
@@ -84,6 +104,7 @@ final class PocketHostConfig {
     required this.packageVersion,
     this.catalog = const <PocketHostCatalogEntry>[],
     this.selectedCatalogEntry,
+    this.debug,
   });
 
   /// The URL from which this bootstrap document was loaded.
@@ -110,6 +131,9 @@ final class PocketHostConfig {
   /// The descriptor selected for this host document, normally `latest` or the
   /// version whose root payload hash matched a mounted generation.
   final PocketHostCatalogEntry? selectedCatalogEntry;
+
+  /// Optional LAN debug log callback metadata parsed from `debug`.
+  final PocketHostDebugConfig? debug;
 
   String? get rootPayloadSha256 => selectedCatalogEntry?.rootPayloadSha256;
 
@@ -273,6 +297,11 @@ final class PocketHostConfig {
     for (final config in apps.values) {
       config.validate();
     }
+    final debugConfig = _parseDebugConfig(
+      json,
+      base: base,
+      normalizedAllowedHosts: normalizedAllowedHosts,
+    );
     return PocketHostConfig(
       source: sourceUri ?? base,
       systemUI: decoratedSystem,
@@ -281,6 +310,7 @@ final class PocketHostConfig {
       packageVersion: packageVersion,
       catalog: List<PocketHostCatalogEntry>.unmodifiable(catalog),
       selectedCatalogEntry: selectedCatalogEntry,
+      debug: debugConfig,
     );
   }
 

@@ -1,0 +1,26 @@
+name: pocket_remote_log
+description: Optional LAN remote debug log callback client, PocketDiagnosticsSink adapter, Flutter log capture, and Guest JS console bridge.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_sdk:
+    path: ../..
+  pocket_system:
+    path: ../pocket_system
+
+dev_dependencies:
+  crypto: ^3.0.6
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  pocket_diagnostics:
+    path: ../pocket_diagnostics

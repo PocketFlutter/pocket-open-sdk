@@ -617,11 +617,10 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
         : _recordings != null && admittedConfig.recordingFactory == null
         ? _recordings.attach(admittedConfig)
         : admittedConfig;
-    final capturedConfig = widget.diagnostics != null
-        ? widget.diagnostics!.attach(recordedConfig)
-        : _diagnostics != null && recordedConfig.diagnostics == null
-        ? _diagnostics.attach(recordedConfig)
-        : recordedConfig;
+    final capturedConfig = recordedConfig.diagnostics != null
+        ? recordedConfig
+        : (widget.diagnostics ?? _diagnostics)?.attach(recordedConfig) ??
+              recordedConfig;
     final openPlatformConfig = widget.openPlatform;
     final childConfig = _attachRuntimeDepsConfig(
       capturedConfig.withPlugins(<PocketPluginFactory>[
