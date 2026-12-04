@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.42",
+  "sdkVersion": "0.1.43",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -41,28 +41,28 @@
   "nativeBinaries": [
     {
       "path": "sdk/packages/pocket_flutter/android/src/main/jniLibs/arm64-v8a/libpocket_flutter.so",
-      "bytes": 2663104,
-      "sha256": "e2802e69b63aa292f3adbf8ece95412b47885936beae45822d0b7904c808cb6d"
+      "bytes": 2666576,
+      "sha256": "77cfe506711294c17e3017820dbb20ee360a82c15b351538632e7edf0c7999e4"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/Info.plist",
       "bytes": 1141,
-      "sha256": "a647c13fce833a014efa658d325622887ea3726f2c7a15c40333d0bc4e0036c8"
+      "sha256": "b72a0e59604b7a961ba62875692bbedbd15d7503f49e0cc140d6121ca4a01752"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 15179136,
-      "sha256": "6d06d8a5c6aef98f8cd8fb56ddf03085ee53e815d45ddd3d116492960780a76b"
+      "bytes": 15180728,
+      "sha256": "59664b31c22838add848716990ad190de851f642c0da935c90c439091ecb408f"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 15181952,
-      "sha256": "d9d68a5ccf25a7a1ddb33bddc64bec219fb0811be80238cbbc281da88c45a57e"
+      "bytes": 15183424,
+      "sha256": "c6789c51f964df3b5034535b532c894c884a2ec0bde2507b0f61bb7d0a33e8d2"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 15375984,
-      "sha256": "ec0419d1af32582479e503c379eb7f4773c3e184748f11a940021eeab60cb1f6"
+      "bytes": 15377320,
+      "sha256": "e0f3bdc97cedaaec5fd69cb0d2772c2ce3aa2689f4f332d787e1bc26f3759ad1"
     }
   ]
 }

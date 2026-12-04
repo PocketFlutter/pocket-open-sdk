@@ -310,9 +310,12 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
     final epoch = session.generation;
     if (error != null) {
       final background = widget.backgroundColor;
+      final isRuntimeFailure =
+          startupError == null && (_firstFrameGeneration == epoch || session.ready);
+      final errorTitle = isRuntimeFailure ? 'Pocket 运行异常' : 'Pocket 启动失败';
       return Center(
         child: SelectableText(
-          'Pocket 启动失败：$error',
+          '$errorTitle：$error',
           style: background == null
               ? null
               : TextStyle(
