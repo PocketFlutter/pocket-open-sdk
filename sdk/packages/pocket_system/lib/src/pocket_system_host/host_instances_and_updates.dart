@@ -554,6 +554,35 @@ extension _PocketSystemHostInstances on _PocketSystemHostState {
             !target.firstFrameReady)) {
       return <String, Object?>{'accepted': false};
     }
+    if (target.isSystemUI) {
+      if (!target.session.controller.isReady) {
+        return <String, Object?>{'accepted': false};
+      }
+      final deliveryGeneration = target.session.generation;
+      final eventParams = Map<String, dynamic>.from(rawParams);
+      // SystemUI self-posts (such as `platform.result`) originate inside a
+      // `system.runtime.post` RPC whose response travels on the same controller.
+      // Defer delivery past the RPC response microtask so JS deletes the call
+      // record before `platform.result` listeners observe `hasRetainedRuntime`.
+      unawaited(
+        Future<void>.microtask(() {
+          return Future<void>.microtask(() {
+            if (_disposed ||
+                !_isCurrent(target) ||
+                target.closing ||
+                target.session.generation != deliveryGeneration ||
+                !target.session.controller.isReady) {
+              return;
+            }
+            target.session.controller.send(
+              method: event,
+              params: eventParams,
+            );
+          });
+        }),
+      );
+      return <String, Object?>{'accepted': true};
+    }
     final accepted = target.session.controller.send(
       method: event,
       params: Map<String, dynamic>.from(rawParams),

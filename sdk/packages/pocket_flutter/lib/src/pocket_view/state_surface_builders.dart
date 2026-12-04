@@ -144,6 +144,21 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
         final glassOpticalInset = op.kind == 'glass'
             ? _surfaceNumber(op.parameters, 'opticalInset', 0, 0, 64)
             : 0.0;
+        final surfaceClip = op.clip;
+        final surfaceBounds = Rect.fromLTWH(op.x, op.y, op.width, op.height);
+        final surfaceClipBounds = surfaceClip == null
+            ? null
+            : Rect.fromLTWH(
+                surfaceClip.x,
+                surfaceClip.y,
+                surfaceClip.width,
+                surfaceClip.height,
+              );
+        final visible =
+            (surfaceClipBounds == null
+                    ? surfaceBounds
+                    : surfaceBounds.intersect(surfaceClipBounds))
+                .intersect(Rect.fromLTWH(0, 0, width, height));
         Widget? child;
         var opSamplesBackdrop = false;
         if (op.kind == 'application' && widget.hostSurfaceBuilder != null) {
@@ -152,21 +167,9 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
               'Duplicate compositor surface ${op.surfaceHandle}',
             );
           }
-          final bounds = Rect.fromLTWH(op.x, op.y, op.width, op.height);
-          var visible = bounds.intersect(Rect.fromLTWH(0, 0, width, height));
-          if (op.clip != null) {
-            visible = visible.intersect(
-              Rect.fromLTWH(
-                op.clip!.x,
-                op.clip!.y,
-                op.clip!.width,
-                op.clip!.height,
-              ),
-            );
-          }
           final slot = PocketCompositorSlot(
             surfaceHandle: op.surfaceHandle,
-            bounds: bounds,
+            bounds: surfaceBounds,
             visibleClip: visible,
             logicalViewport: Size(width, height),
             viewportScale: _projectsViewport ? math.min(scaleX, scaleY) : null,
@@ -178,7 +181,7 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
             // retaining physical slot bounds for clipping and pointer
             // routing. Smaller embedded surfaces keep physical intersection.
             preserveDisplayGeometry: _matchesCompositorViewport(
-              bounds.size,
+              surfaceBounds.size,
               Size(width, height),
             ),
           );
@@ -280,22 +283,60 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
               child: texture,
             );
           }
-        }
-        final surfaceClip = op.clip;
-        final surfaceBounds = Rect.fromLTWH(op.x, op.y, op.width, op.height);
-        final surfaceClipBounds = surfaceClip == null
-            ? null
-            : Rect.fromLTWH(
-                surfaceClip.x,
-                surfaceClip.y,
-                surfaceClip.width,
-                surfaceClip.height,
+        } else if (op.kind == 'nativeView') {
+          final viewType = op.parameters['viewType'];
+          if (viewType is String && viewType.isNotEmpty) {
+            final builder = _controller._nativeViews.builderFor(viewType);
+            if (builder != null) {
+              final rawInstanceId = op.parameters['instanceId'];
+              final instanceId =
+                  rawInstanceId is String && rawInstanceId.isNotEmpty
+                  ? rawInstanceId
+                  : op.id;
+              final rawProps = op.parameters['props'];
+              final props = rawProps is Map
+                  ? Map<String, dynamic>.unmodifiable(
+                      Map<String, dynamic>.from(rawProps),
+                    )
+                  : const <String, dynamic>{};
+              final interactive = op.parameters['interactive'] != false;
+              final radius = _surfaceNumber(
+                op.parameters,
+                'radius',
+                0,
+                0,
+                math.max(0.0, math.min(op.width, op.height) / 2),
               );
-        final visible =
-            (surfaceClipBounds == null
-                    ? surfaceBounds
-                    : surfaceBounds.intersect(surfaceClipBounds))
-                .intersect(Rect.fromLTWH(0, 0, width, height));
+              final slot = PocketNativeViewSlot(
+                id: op.id,
+                instanceId: instanceId,
+                viewType: viewType,
+                surfaceHandle: op.surfaceHandle,
+                bounds: surfaceBounds,
+                visibleClip: visible,
+                logicalViewport: Size(width, height),
+                parameters: Map<String, dynamic>.unmodifiable(op.parameters),
+                props: props,
+                radius: radius,
+                interactive: interactive,
+                sendEvent: (event, payload) => _controller.send(
+                  method: 'native.view.event',
+                  params: <String, dynamic>{
+                    'instanceId': instanceId,
+                    'viewType': viewType,
+                    'event': event,
+                    'payload': payload,
+                  },
+                ),
+              );
+              child = Builder(
+                key: ValueKey<String>('surface-nativeView-$instanceId'),
+                builder: (context) =>
+                    builder(context, slot) ?? const SizedBox.shrink(),
+              );
+            }
+          }
+        }
         final inheritedRRects = roundedClipTracker.beforeOp(
           ops,
           drawIndex,
@@ -382,7 +423,10 @@ extension _PocketViewStateSurfaceBuilders on _PocketViewState {
                 width: visible.width * scaleX,
                 height: visible.height * scaleY,
                 child: IgnorePointer(
-                  ignoring: op.kind != 'application' || !op.focused,
+                  ignoring:
+                      !(op.kind == 'application' && op.focused) &&
+                      !(op.kind == 'nativeView' &&
+                          op.parameters['interactive'] != false),
                   child: clippedSurface,
                 ),
               ),

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler_platform_interface/permission_handler_platform_interface.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 
+import 'os_permission_denial.dart';
+
 const String pocketPermissionsPluginId = 'flutter.permission_handler';
 
 abstract final class PocketPermissionNames {
@@ -14,8 +16,10 @@ abstract final class PocketPermissionNames {
   static const String bluetoothScan = 'bluetoothScan';
   static const String bluetoothConnect = 'bluetoothConnect';
   static const String bluetooth = 'bluetooth';
+  static const String location = 'location';
   static const String locationWhenInUse = 'locationWhenInUse';
   static const String microphone = 'microphone';
+  static const String notifications = 'notifications';
   static const String sensors = 'sensors';
 
   /// The names accepted by the SDK hardware policy as aliases. Biometrics and
@@ -35,8 +39,10 @@ abstract final class PocketPermissionNames {
     bluetoothScan,
     bluetoothConnect,
     bluetooth,
+    location,
     locationWhenInUse,
     microphone,
+    notifications,
     sensors,
     hardwareCamera,
     hardwarePhotos,
@@ -60,8 +66,14 @@ abstract final class PocketPermissionsCapabilities {
   static const String status = 'permissions.status';
   static const String request = 'permissions.request';
   static const String openSettings = 'permissions.openSettings';
+  static const String osDenial = 'permissions.osDenial';
 
-  static const Set<String> all = <String>{status, request, openSettings};
+  static const Set<String> all = <String>{
+    status,
+    request,
+    openSettings,
+    osDenial,
+  };
 }
 
 /// A narrow seam over permission_handler's platform interface. It keeps tests
@@ -107,6 +119,76 @@ final class PocketSystemPermissions {
       'opened': opened,
       'realHardware': true,
     };
+  }
+
+  /// Canonical host platform label reported in `OSPermissionDenial` payloads.
+  String get hostPlatform {
+    if (_deviceInfo.isAndroid) return 'android';
+    if (_deviceInfo.isIOS) return 'ios';
+    return defaultTargetPlatform.name;
+  }
+
+  /// Inspects (or requests when [request] is true) OS permission status and
+  /// returns a structured [PocketOSPermissionDenial] payload suitable for
+  /// HostBridge transport and `POST /v1/runtime/os-permissions`.
+  Future<PocketOSPermissionDenial> inspectDenial(
+    String policyKey, {
+    bool request = false,
+    String? scope,
+    String? appId,
+    String? env,
+    String? reason,
+  }) async {
+    final effectiveScope =
+        scope != null && scope.trim().isNotEmpty ? scope.trim() : policyKey;
+    if (_isAndroidNotRequiredAlias(policyKey)) {
+      return PocketOSPermissionDenial(
+        scope: effectiveScope,
+        osPermission: policyKey,
+        denied: false,
+        permanentlyDenied: false,
+        hostPlatform: hostPlatform,
+        status: 'notRequired',
+        granted: true,
+        appId: appId,
+        env: env,
+        reason: reason,
+      );
+    }
+    final targets = await _targets(policyKey);
+    final List<PermissionStatus> statuses;
+    if (request) {
+      final values = await _platform.requestPermissions(targets);
+      statuses = targets
+          .map((target) => values[target] ?? PermissionStatus.denied)
+          .toList(growable: false);
+    } else {
+      statuses = await Future.wait(targets.map(_platform.checkPermissionStatus));
+    }
+    final aggregate = _aggregate(statuses);
+    final granted =
+        statuses.isNotEmpty &&
+        statuses.every((status) => status == PermissionStatus.granted);
+    final denied = !granted;
+    final permanentlyDenied =
+        aggregate == PermissionStatus.permanentlyDenied ||
+        aggregate == PermissionStatus.restricted;
+    final effectiveReason =
+        reason != null && reason.trim().isNotEmpty
+            ? reason.trim()
+            : (denied ? 'os_permission_${aggregate.name}' : null);
+    return PocketOSPermissionDenial(
+      scope: effectiveScope,
+      osPermission: policyKey,
+      denied: denied,
+      permanentlyDenied: permanentlyDenied,
+      hostPlatform: hostPlatform,
+      status: aggregate.name,
+      granted: granted,
+      appId: appId,
+      env: env,
+      reason: effectiveReason,
+    );
   }
 
   Future<List<Permission>> _targets(String policyKey) async {
@@ -218,10 +300,12 @@ final class PocketSystemPermissions {
       PocketPermissionNames.bluetoothConnect => Permission.bluetoothConnect,
       PocketPermissionNames.bluetooth || PocketPermissionNames.hardwareBluetooth =>
         Permission.bluetooth,
+      PocketPermissionNames.location ||
       PocketPermissionNames.locationWhenInUse ||
       PocketPermissionNames.hardwareLocation => Permission.locationWhenInUse,
       PocketPermissionNames.microphone ||
       PocketPermissionNames.hardwareMicrophone => Permission.microphone,
+      PocketPermissionNames.notifications => Permission.notification,
       PocketPermissionNames.sensors || PocketPermissionNames.hardwareSensors =>
         Permission.sensors,
       _ => throw const PocketCapabilityException(
@@ -307,6 +391,12 @@ final class PocketPermissionsPlugin extends PocketPlugin {
           kind: PocketCapabilityKind.request,
           optionalPermissions: normalized,
         ),
+        PocketPermissionsCapabilities.osDenial: PocketPluginCapability(
+          name: PocketPermissionsCapabilities.osDenial,
+          kind: PocketCapabilityKind.request,
+          optionalPermissions: normalized,
+          schema: _osDenialCapabilitySchema,
+        ),
       },
     );
   }
@@ -337,6 +427,21 @@ final class PocketPermissionsPlugin extends PocketPlugin {
       }
       _admitSettings();
       return service.openSettings();
+    });
+    context.registerRequest(PocketPermissionsCapabilities.osDenial, (
+      params,
+    ) async {
+      final parsed = _osDenialParams(params);
+      _admit(parsed.policyKey);
+      final denial = await service.inspectDenial(
+        parsed.policyKey,
+        request: parsed.request,
+        scope: parsed.scope,
+        appId: parsed.appId ?? context.appId,
+        env: parsed.env,
+        reason: parsed.reason,
+      );
+      return denial.toBridgePayload();
     });
   }
 
@@ -405,6 +510,81 @@ final class PocketPermissionsPlugin extends PocketPlugin {
     return value;
   }
 
+  ({
+    String policyKey,
+    bool request,
+    String? scope,
+    String? appId,
+    String? env,
+    String? reason,
+  })
+  _osDenialParams(Map<String, dynamic> params) {
+    const allowedKeys = <String>{
+      'policyKey',
+      'request',
+      'scope',
+      'appId',
+      'env',
+      'reason',
+    };
+    if (params.keys.any((key) => !allowedKeys.contains(key))) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'permissions.osDenial received unsupported parameters',
+      );
+    }
+    final rawPolicyKey = params['policyKey'];
+    if (rawPolicyKey is! String || !PocketPermissionNames.all.contains(rawPolicyKey)) {
+      throw const PocketCapabilityException(
+        'invalid_permission',
+        'unsupported operating-system permission',
+      );
+    }
+    final rawRequest = params['request'];
+    if (rawRequest != null && rawRequest is! bool) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'request must be a bool',
+      );
+    }
+    final rawScope = params['scope'];
+    if (rawScope != null && (rawScope is! String || rawScope.trim().isEmpty)) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'scope must be a non-empty string',
+      );
+    }
+    final rawAppId = params['appId'];
+    if (rawAppId != null && (rawAppId is! String || rawAppId.trim().isEmpty)) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'appId must be a non-empty string',
+      );
+    }
+    final rawEnv = params['env'];
+    if (rawEnv != null && (rawEnv != 'preview' && rawEnv != 'prod')) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'env must be preview or prod',
+      );
+    }
+    final rawReason = params['reason'];
+    if (rawReason != null && (rawReason is! String || rawReason.trim().isEmpty)) {
+      throw const PocketCapabilityException(
+        'invalid_argument',
+        'reason must be a non-empty string',
+      );
+    }
+    return (
+      policyKey: rawPolicyKey,
+      request: rawRequest == true,
+      scope: (rawScope as String?)?.trim(),
+      appId: (rawAppId as String?)?.trim(),
+      env: rawEnv as String?,
+      reason: (rawReason as String?)?.trim(),
+    );
+  }
+
   static Set<String> _normalizeAllowed(Iterable<String> permissions) {
     final values = permissions.toSet();
     if (!values.every(PocketPermissionNames.all.contains)) {
@@ -427,3 +607,18 @@ const PocketPluginSchema _permissionRequestSchema = PocketPluginSchema.object(
 
 const PocketPluginCapabilitySchema _permissionCapabilitySchema =
     PocketPluginCapabilitySchema(parameters: _permissionRequestSchema);
+
+const PocketPluginSchema _osDenialRequestSchema = PocketPluginSchema.object(
+  properties: <String, PocketPluginSchema>{
+    'policyKey': PocketPluginSchema.string(),
+    'request': PocketPluginSchema.boolean(),
+    'scope': PocketPluginSchema.string(),
+    'appId': PocketPluginSchema.string(),
+    'env': PocketPluginSchema.string(),
+    'reason': PocketPluginSchema.string(),
+  },
+  required: <String>{'policyKey'},
+);
+
+const PocketPluginCapabilitySchema _osDenialCapabilitySchema =
+    PocketPluginCapabilitySchema(parameters: _osDenialRequestSchema);

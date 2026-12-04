@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.41",
+  "sdkVersion": "0.1.42",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -26,6 +26,7 @@
     "pocket_package_info",
     "pocket_permissions",
     "pocket_platform",
+    "pocket_native_bridge",
     "pocket_hardware_core",
     "pocket_hardware",
     "pocket_biometrics",
@@ -40,28 +41,28 @@
   "nativeBinaries": [
     {
       "path": "sdk/packages/pocket_flutter/android/src/main/jniLibs/arm64-v8a/libpocket_flutter.so",
-      "bytes": 2661280,
-      "sha256": "e2c3fed68b8c9a02f5917eafb2e70231ab2bf782ffed3d96ef7731ca6d12ef8b"
+      "bytes": 2663104,
+      "sha256": "e2802e69b63aa292f3adbf8ece95412b47885936beae45822d0b7904c808cb6d"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/Info.plist",
       "bytes": 1141,
-      "sha256": "b72a0e59604b7a961ba62875692bbedbd15d7503f49e0cc140d6121ca4a01752"
+      "sha256": "a647c13fce833a014efa658d325622887ea3726f2c7a15c40333d0bc4e0036c8"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 15175792,
-      "sha256": "05be86a32ef95695eebdb1a2e8d4c61d81488ce19b014373a883d81885df28fc"
+      "bytes": 15179136,
+      "sha256": "6d06d8a5c6aef98f8cd8fb56ddf03085ee53e815d45ddd3d116492960780a76b"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 15178288,
-      "sha256": "de1b3432f51c4cb68d3cf29ad73e57791ac826a568e13df7478162d0f9c6a148"
+      "bytes": 15181952,
+      "sha256": "d9d68a5ccf25a7a1ddb33bddc64bec219fb0811be80238cbbc281da88c45a57e"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 15372480,
-      "sha256": "39fd062dc10cddc5edbff4e0ff1bc8e46ca1aaf60a036724f2f145059ca00ed4"
+      "bytes": 15375984,
+      "sha256": "ec0419d1af32582479e503c379eb7f4773c3e184748f11a940021eeab60cb1f6"
     }
   ]
 }

@@ -9,6 +9,16 @@ import 'pocket_plugin.dart';
 
 part 'pocket_open_platform_plugin/validation_and_http.dart';
 
+typedef PocketOpenPlatformRequestValidator =
+    void Function({
+      required String appId,
+      required String method,
+      required Uri uri,
+      required String auth,
+      required Map<String, String> headers,
+      required Object? rawBody,
+    });
+
 /// Host-side native capability plugin implementing `platform.open.request` for
 /// `@pocket/open-sdk`'s `createBridgeOpenPlatformTransport`.
 ///
@@ -34,6 +44,7 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
     this.getMcpAudience,
     this.allowMcpAuth = false,
     HttpClient? httpClient,
+    this.validateRequest,
     this.timeout = const Duration(seconds: 15),
     this.maxRequestBodyBytes = 256 * 1024,
     this.maxResponseBodyBytes = 224 * 1024,
@@ -88,6 +99,7 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
   /// Enables `auth: 'mcp'` requests. Intended for trusted host/Studio runtimes;
   /// when enabled, a guest-provided `x-mcp-audience` overrides [getMcpAudience].
   final bool allowMcpAuth;
+  final PocketOpenPlatformRequestValidator? validateRequest;
   final Duration timeout;
   final int maxRequestBodyBytes;
 
@@ -156,7 +168,14 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
   Future<Map<String, dynamic>> _handleRequest(
     PocketPluginContext context,
     Map<String, dynamic> params,
-  ) async {
+  ) => dispatchRequest(appId: context.appId, params: params);
+
+  /// Validates and executes a host-side Open Platform HTTP request on behalf
+  /// of [appId] without leaking host secrets to the caller.
+  Future<Map<String, dynamic>> dispatchRequest({
+    required String appId,
+    required Map<String, dynamic> params,
+  }) async {
     if (_disposed) {
       throw const PocketCapabilityException(
         'plugin_disposed',
@@ -173,8 +192,17 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
     if (method == 'GET' && params['body'] != null) {
       throw _invalid('GET requests must not include a body');
     }
-    final bodyBytes = _encodeRequestBody(params['body'], maxRequestBodyBytes);
+    final rawBody = params['body'];
+    final bodyBytes = _encodeRequestBody(rawBody, maxRequestBodyBytes);
     final headers = _sanitizeGuestHeaders(params['headers'], auth);
+    validateRequest?.call(
+      appId: appId,
+      method: method,
+      uri: resolvedUri,
+      auth: auth,
+      headers: headers,
+      rawBody: rawBody,
+    );
 
     final completer = Completer<Map<String, dynamic>>();
     late final Timer timer;
@@ -206,7 +234,7 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
 
     unawaited(
       _runRequestPipeline(
-        context: context,
+        appId: appId,
         method: method,
         uri: resolvedUri,
         auth: auth,
@@ -234,7 +262,7 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
   }
 
   Future<Map<String, dynamic>> _runRequestPipeline({
-    required PocketPluginContext context,
+    required String appId,
     required String method,
     required Uri uri,
     required String auth,
@@ -243,7 +271,7 @@ final class PocketOpenPlatformTransportPlugin extends PocketPlugin {
     required _InFlightRequest inFlight,
   }) async {
     try {
-      final bearerToken = await _resolveBearerToken(auth, context.appId);
+      final bearerToken = await _resolveBearerToken(auth, appId);
       inFlight.throwIfAborted();
       if (auth == 'mcp' && !headers.containsKey('x-mcp-audience')) {
         final audience = await _resolveFallbackMcpAudience(auth);

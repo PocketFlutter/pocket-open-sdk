@@ -80,6 +80,8 @@ const List<String> _systemRequestCapabilities = <String>[
   'system.storage.batch',
   'system.open.session.set',
   'system.open.session.clear',
+  'system.open.osPermission.inspect',
+  'system.open.osPermission.report',
 ];
 
 typedef PocketSystemHostCatalogLoader =

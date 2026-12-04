@@ -175,18 +175,29 @@ extension _PocketSystemHostPlatformCatalog on _PocketSystemHostState {
     final store = await _getPlatformCatalogStore();
     if (_disposed) return;
     final persistedEpoch = await store.currentEpoch();
-    final persistedCatalog = await store.current();
-    final revokedTokens = await store.revokedReleases();
     if (_disposed) return;
     if (persistedEpoch > _platformCatalogEpoch) {
       _platformCatalogEpoch = persistedEpoch;
     }
-    if (persistedCatalog == null ||
-        _platformCatalogEntries.isNotEmpty ||
-        persistedCatalog.epoch < _platformCatalogEpoch) {
+    if (_platformCatalogEntries.isNotEmpty) return;
+    final policy = _requirePlatformTrustPolicy();
+    final PocketPlatformCatalog? persistedCatalog;
+    try {
+      persistedCatalog = await store.currentVerified(
+        policy,
+        expectedEnv: widget.platformEnv,
+        expectedChannel: widget.platformChannel,
+        filterMismatchedEntries: true,
+        now: _platformNow(),
+      );
+    } on PocketTrustException {
       return;
     }
-    final policy = _requirePlatformTrustPolicy();
+    final revokedTokens = await store.revokedReleases();
+    if (_disposed) return;
+    if (persistedCatalog == null || persistedCatalog.epoch < _platformCatalogEpoch) {
+      return;
+    }
     var addedSurfaces = false;
     for (final entry in persistedCatalog.applications) {
       if (_isEntryRevoked(entry, revokedTokens) ||

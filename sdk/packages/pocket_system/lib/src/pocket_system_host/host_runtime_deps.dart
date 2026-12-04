@@ -32,6 +32,8 @@ extension _PocketSystemHostRuntimeDeps on _PocketSystemHostState {
       if (widget.openPlatform != null) widget.openPlatform!.capability,
       'system.catalog.platformCommit',
       'system.container.close',
+      'system.open.osPermission.inspect',
+      'system.open.osPermission.report',
       'system.open.session.clear',
       'system.open.session.set',
       'system.runtime.appUpdatePrepare',

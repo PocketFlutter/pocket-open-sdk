@@ -66,6 +66,14 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
         params,
         ownerGeneration,
       ),
+      'system.open.osPermission.inspect' => _inspectOSPermission(
+        params,
+        ownerGeneration,
+      ),
+      'system.open.osPermission.report' => _reportOSPermission(
+        params,
+        ownerGeneration,
+      ),
       _ => throw const PocketCapabilityException(
         'capability_unavailable',
         'System capability is unavailable',

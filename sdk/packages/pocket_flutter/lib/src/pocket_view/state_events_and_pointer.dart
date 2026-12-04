@@ -108,8 +108,7 @@ extension _PocketViewStateEventsAndPointer on _PocketViewState {
     _outsideTextInputPointerOrigins.clear();
   }
 
-  bool _applicationSurfaceContains(PocketHostSurfaceOp op, Offset point) {
-    if (op.kind != 'application' || !op.focused) return false;
+  bool _hostSurfaceContainsPoint(PocketHostSurfaceOp op, Offset point) {
     if (!Rect.fromLTWH(op.x, op.y, op.width, op.height).contains(point)) {
       return false;
     }
@@ -118,11 +117,27 @@ extension _PocketViewStateEventsAndPointer on _PocketViewState {
         Rect.fromLTWH(clip.x, clip.y, clip.width, clip.height).contains(point);
   }
 
-  /// Mirrors the compositor's paint-order input rule: a focused child owns a
-  /// point only when no later root DrawOp visibly covers that point. The
-  /// previous geometry-only gate treated a full-viewport child as an input
-  /// barrier and dropped root overlay taps before JS hit testing could see
-  /// them.
+  bool _applicationSurfaceContains(PocketHostSurfaceOp op, Offset point) {
+    if (op.kind != 'application' || !op.focused) return false;
+    return _hostSurfaceContainsPoint(op, point);
+  }
+
+  bool _interactiveNativeViewContains(PocketHostSurfaceOp op, Offset point) {
+    if (op.kind != 'nativeView' || op.parameters['interactive'] == false) {
+      return false;
+    }
+    final viewType = op.parameters['viewType'];
+    if (viewType is! String || !_controller.hasNativeView(viewType)) {
+      return false;
+    }
+    return _hostSurfaceContainsPoint(op, point);
+  }
+
+  /// Mirrors the compositor's paint-order input rule: a focused child or
+  /// interactive native view owns a point only when no later root DrawOp
+  /// visibly covers that point. The previous geometry-only gate treated a
+  /// full-viewport child as an input barrier and dropped root overlay taps
+  /// before JS hit testing could see them.
   bool _focusedApplicationOwnsPointerAt(Offset point) {
     final ops = _frame.ops;
     if (ops.isEmpty) return false;
@@ -142,7 +157,8 @@ extension _PocketViewStateEventsAndPointer on _PocketViewState {
       tracker.afterOp(ops, index);
       if (!insideRounded) continue;
       if (op is PocketHostSurfaceOp) {
-        if (_applicationSurfaceContains(op, point)) {
+        if (_applicationSurfaceContains(op, point) ||
+            _interactiveNativeViewContains(op, point)) {
           owns = true;
         }
       } else if (owns && _pocketOpPaintsAt(op, point)) {

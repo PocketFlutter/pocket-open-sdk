@@ -9,6 +9,8 @@ extension _PocketSystemHostPlatformPermit on _PocketSystemHostState {
     'sessionNonce': _platformSessionNonce,
     'platformEnv': widget.platformEnv,
     'platformChannel': widget.platformChannel,
+    if (widget.openPlatform != null)
+      'openPlatformCapability': widget.openPlatform!.capability,
   };
 
   bool _entryMatchesHostPolicy(PocketPlatformCatalogEntry entry) =>

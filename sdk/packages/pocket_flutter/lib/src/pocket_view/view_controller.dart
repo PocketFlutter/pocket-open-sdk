@@ -72,6 +72,7 @@ final class PocketViewController {
   PocketRuntime? _runtime;
   PocketDuplexChannel? _duplexChannel;
   final Set<int> _platformTextures = <int>{};
+  final PocketNativeViewRegistry _nativeViews = PocketNativeViewRegistry();
   VoidCallback? _surfacesChanged;
   final Set<PocketDuplexEventCallback> _duplexListeners =
       <PocketDuplexEventCallback>{};
@@ -97,6 +98,23 @@ final class PocketViewController {
   void revokePlatformTexture(int textureId) {
     if (_platformTextures.remove(textureId)) _surfacesChanged?.call();
   }
+
+  /// Registers an opt-in native view builder for `<NativeView />` surfaces.
+  void registerNativeView(String viewType, PocketNativeViewBuilder builder) {
+    _nativeViews.register(viewType, builder);
+    _surfacesChanged?.call();
+  }
+
+  /// Unregisters a previously registered native view builder.
+  void unregisterNativeView(String viewType) {
+    if (_nativeViews.unregister(viewType)) _surfacesChanged?.call();
+  }
+
+  /// Whether a native view builder is currently registered for [viewType].
+  bool hasNativeView(String viewType) => _nativeViews.contains(viewType);
+
+  /// Unmodifiable set of registered native view type names.
+  Set<String> get registeredNativeViewTypes => _nativeViews.registeredTypes;
 
   /// Clears cached host font metrics and [PocketTextLayoutCache] entries, then
   /// resynchronizes 21-slot host metrics into the attached native runtime.
@@ -628,6 +646,11 @@ final class PocketViewController {
         );
       }
     }
+  }
+
+  /// Clears controller-owned native view registrations.
+  void dispose() {
+    _nativeViews.clear();
   }
 }
 

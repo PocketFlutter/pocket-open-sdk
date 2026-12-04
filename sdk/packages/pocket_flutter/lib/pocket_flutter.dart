@@ -24,6 +24,7 @@ export 'src/pocket_raw_text_input.dart';
 export 'src/pocket_text_cache.dart';
 export 'src/pocket_view.dart';
 export 'src/pocket_compositor.dart';
+export 'src/pocket_native_view.dart';
 export 'src/pocket_worker_runtime.dart';
 export 'src/pocket_offload_runtime.dart';
 export 'src/pocket_vector.dart';

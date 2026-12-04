@@ -329,6 +329,20 @@ final class PocketSignedPlatformCatalog {
     String? expectedEnv,
     String? expectedChannel,
     DateTime? now,
+  }) => _verifyInternal(
+    policy: policy,
+    expectedEnv: expectedEnv,
+    expectedChannel: expectedChannel,
+    now: now,
+    enforceEntryPolicy: true,
+  );
+
+  Future<PocketPlatformCatalog> _verifyInternal({
+    required PocketTrustPolicy policy,
+    String? expectedEnv,
+    String? expectedChannel,
+    DateTime? now,
+    required bool enforceEntryPolicy,
   }) async {
     final nowSeconds =
         (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
@@ -339,33 +353,7 @@ final class PocketSignedPlatformCatalog {
         ? null
         : _policyToken(expectedChannel, 'expectedChannel');
     catalog.validate();
-
-    if (policy.schemaVersion != 1) {
-      throw PocketTrustException(
-        'unsupported trust policy schemaVersion ${policy.schemaVersion}',
-        code: 'platform_catalog_policy_schema',
-      );
-    }
-    if (policy.notBefore != null &&
-        policy.notAfter != null &&
-        policy.notAfter! < policy.notBefore!) {
-      throw const PocketTrustException(
-        'trust policy validity interval is inverted',
-        code: 'platform_catalog_policy_time',
-      );
-    }
-    if (policy.notBefore != null && nowSeconds < policy.notBefore!) {
-      throw const PocketTrustException(
-        'trust policy is not valid yet',
-        code: 'platform_catalog_policy_expired',
-      );
-    }
-    if (policy.notAfter != null && nowSeconds > policy.notAfter!) {
-      throw const PocketTrustException(
-        'trust policy has expired',
-        code: 'platform_catalog_policy_expired',
-      );
-    }
+    _validateCatalogTrustPolicy(policy, nowSeconds);
     if (policy.revokedKeys.contains(keyId)) {
       throw PocketTrustException(
         'platform catalog signing key $keyId is revoked',
@@ -428,24 +416,26 @@ final class PocketSignedPlatformCatalog {
         code: 'platform_catalog_signature',
       );
     }
-    for (final entry in catalog.applications) {
-      if (normalizedEnv != null && entry.env != normalizedEnv) {
-        throw PocketTrustException(
-          'platform catalog entry ${entry.appId} env "${entry.env}" does not match expected env "$normalizedEnv"',
-          code: 'platform_catalog_conflict',
-        );
-      }
-      if (normalizedChannel != null && entry.channel != normalizedChannel) {
-        throw PocketTrustException(
-          'platform catalog entry ${entry.appId} channel "${entry.channel}" does not match expected channel "$normalizedChannel"',
-          code: 'platform_catalog_conflict',
-        );
-      }
-      if (policy.revokedPackages.contains(entry.packageDigest.toLowerCase())) {
-        throw PocketTrustException(
-          'platform catalog entry ${entry.appId} package digest is revoked',
-          code: 'platform_catalog_package_revoked',
-        );
+    if (enforceEntryPolicy) {
+      for (final entry in catalog.applications) {
+        if (normalizedEnv != null && entry.env != normalizedEnv) {
+          throw PocketTrustException(
+            'platform catalog entry ${entry.appId} env "${entry.env}" does not match expected env "$normalizedEnv"',
+            code: 'platform_catalog_conflict',
+          );
+        }
+        if (normalizedChannel != null && entry.channel != normalizedChannel) {
+          throw PocketTrustException(
+            'platform catalog entry ${entry.appId} channel "${entry.channel}" does not match expected channel "$normalizedChannel"',
+            code: 'platform_catalog_conflict',
+          );
+        }
+        if (policy.revokedPackages.contains(entry.packageDigest.toLowerCase())) {
+          throw PocketTrustException(
+            'platform catalog entry ${entry.appId} package digest is revoked',
+            code: 'platform_catalog_package_revoked',
+          );
+        }
       }
     }
     return catalog;
@@ -511,6 +501,129 @@ final class PocketPlatformCatalogStore {
     return _withStateLock(() async {
       final state = await _readState();
       return state?.catalog;
+    });
+  }
+
+  /// Returns the persisted catalog only after re-verifying its Ed25519
+  /// signature (when envelope bytes are persisted), trust policy validity,
+  /// key scope/expiry/revocation, and optional [expectedEnv] / [expectedChannel].
+  ///
+  /// When [filterMismatchedEntries] is `true`, entries whose `env`/`channel`
+  /// or `packageDigest` no longer satisfy [policy] or host channel policy are
+  /// filtered from the returned catalog without failing migration hydration.
+  Future<PocketPlatformCatalog?> currentVerified(
+    PocketTrustPolicy policy, {
+    String? expectedEnv,
+    String? expectedChannel,
+    bool filterMismatchedEntries = false,
+    DateTime? now,
+  }) {
+    return _withStateLock(() async {
+      final state = await _readState();
+      if (state == null || !state.hasCatalog) return null;
+      final effectiveNow = now ?? _clock();
+      final PocketPlatformCatalog verified;
+      if (state.envelopeBytes != null) {
+        final signed = PocketSignedPlatformCatalog.fromBytes(
+          state.envelopeBytes!,
+        );
+        if (signed.catalog.epoch != state.epoch) {
+          throw const PocketTrustException(
+            'persisted platform catalog epoch mismatch',
+            code: 'platform_catalog_state',
+          );
+        }
+        verified = await signed._verifyInternal(
+          policy: policy,
+          expectedEnv: expectedEnv,
+          expectedChannel: expectedChannel,
+          now: effectiveNow,
+          enforceEntryPolicy: !filterMismatchedEntries,
+        );
+      } else {
+        verified = state.catalog!;
+        verified.validate();
+        final nowSeconds =
+            effectiveNow.toUtc().millisecondsSinceEpoch ~/ 1000;
+        _validateCatalogTrustPolicy(policy, nowSeconds);
+        for (final entry in verified.applications) {
+          if (policy.revokedKeys.contains(entry.releaseKeyId)) {
+            throw PocketTrustException(
+              'platform catalog signing key ${entry.releaseKeyId} is revoked',
+              code: 'platform_catalog_key_revoked',
+            );
+          }
+          final matchingKeys = policy.releaseKeys.where(
+            (item) => item.keyId == entry.releaseKeyId,
+          );
+          if (matchingKeys.length != 1) {
+            throw PocketTrustException(
+              'platform catalog signing key ${entry.releaseKeyId} is unknown',
+              code: 'platform_catalog_key_unknown',
+            );
+          }
+          final key = matchingKeys.single;
+          key.validateStructure();
+          if (nowSeconds < key.notBefore || nowSeconds > key.notAfter) {
+            throw PocketTrustException(
+              'platform catalog signing key ${entry.releaseKeyId} is outside its validity interval',
+              code: 'platform_catalog_key_expired',
+            );
+          }
+          if (!_scopeMatches(key.appScope, entry.appId)) {
+            throw PocketTrustException(
+              'platform catalog entry ${entry.appId} is outside key ${entry.releaseKeyId} scope',
+              code: 'platform_catalog_key_scope',
+            );
+          }
+        }
+      }
+      final normalizedEnv = expectedEnv == null
+          ? null
+          : _policyToken(expectedEnv, 'expectedEnv');
+      final normalizedChannel = expectedChannel == null
+          ? null
+          : _policyToken(expectedChannel, 'expectedChannel');
+      final kept = <PocketPlatformCatalogEntry>[];
+      for (final entry in verified.applications) {
+        if (normalizedEnv != null && entry.env != normalizedEnv) {
+          if (!filterMismatchedEntries) {
+            throw PocketTrustException(
+              'platform catalog entry ${entry.appId} env "${entry.env}" does not match expected env "$normalizedEnv"',
+              code: 'platform_catalog_conflict',
+            );
+          }
+          continue;
+        }
+        if (normalizedChannel != null && entry.channel != normalizedChannel) {
+          if (!filterMismatchedEntries) {
+            throw PocketTrustException(
+              'platform catalog entry ${entry.appId} channel "${entry.channel}" does not match expected channel "$normalizedChannel"',
+              code: 'platform_catalog_conflict',
+            );
+          }
+          continue;
+        }
+        if (policy.revokedPackages.contains(
+          entry.packageDigest.toLowerCase(),
+        )) {
+          if (!filterMismatchedEntries) {
+            throw PocketTrustException(
+              'platform catalog entry ${entry.appId} package digest is revoked',
+              code: 'platform_catalog_package_revoked',
+            );
+          }
+          continue;
+        }
+        kept.add(entry);
+      }
+      if (kept.length == verified.applications.length) return verified;
+      return PocketPlatformCatalog(
+        schemaVersion: verified.schemaVersion,
+        epoch: verified.epoch,
+        issuedAt: verified.issuedAt,
+        applications: List<PocketPlatformCatalogEntry>.unmodifiable(kept),
+      );
     });
   }
 
@@ -674,6 +787,35 @@ final class _CatalogStoreState {
   final Set<String> revokedReleases;
 
   bool get hasCatalog => catalog != null;
+}
+
+void _validateCatalogTrustPolicy(PocketTrustPolicy policy, int nowSeconds) {
+  if (policy.schemaVersion != 1) {
+    throw PocketTrustException(
+      'unsupported trust policy schemaVersion ${policy.schemaVersion}',
+      code: 'platform_catalog_policy_schema',
+    );
+  }
+  if (policy.notBefore != null &&
+      policy.notAfter != null &&
+      policy.notAfter! < policy.notBefore!) {
+    throw const PocketTrustException(
+      'trust policy validity interval is inverted',
+      code: 'platform_catalog_policy_time',
+    );
+  }
+  if (policy.notBefore != null && nowSeconds < policy.notBefore!) {
+    throw const PocketTrustException(
+      'trust policy is not valid yet',
+      code: 'platform_catalog_policy_expired',
+    );
+  }
+  if (policy.notAfter != null && nowSeconds > policy.notAfter!) {
+    throw const PocketTrustException(
+      'trust policy has expired',
+      code: 'platform_catalog_policy_expired',
+    );
+  }
 }
 
 bool _scopeMatches(Iterable<String> scopes, String appId) {

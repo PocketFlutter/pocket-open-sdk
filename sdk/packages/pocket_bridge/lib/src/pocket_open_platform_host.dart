@@ -30,10 +30,13 @@ final class PocketOpenPlatformSessionStore {
 
   static const int maxAppSessionTokenBytes = 4096;
   static const int maxSessionIdLength = 256;
+  static const int maxAudienceLength = 256;
+  static const int maxTokenFieldLength = 128;
   static const int maxEntriesLimit = 1024;
 
   static final RegExp _bearerTokenRe = RegExp(r'^[\x21-\x7e]+$');
   static final RegExp _controlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+  static final RegExp _strictTokenRe = RegExp(r'^[A-Za-z0-9._:@-]+$');
 
   final int maxEntries;
   final DateTime Function() _clock;
@@ -62,6 +65,12 @@ final class PocketOpenPlatformSessionStore {
     String? sessionId,
     int? policyEpoch,
     DateTime? expiresAt,
+    String? env,
+    String? audience,
+    String? appScopedUserId,
+    String? catalogPolicyVersion,
+    String? tenantId,
+    Set<String>? grantedScopes,
   }) {
     if (appId.trim().isEmpty || appId != appId.trim()) {
       throw const PocketCapabilityException(
@@ -96,6 +105,57 @@ final class PocketOpenPlatformSessionStore {
         'policyEpoch must be a non-negative integer',
       );
     }
+    if (env != null && env != 'preview' && env != 'prod') {
+      throw const PocketCapabilityException(
+        'invalid_request',
+        'env must be preview or prod',
+      );
+    }
+    if (audience != null) {
+      if (audience.trim().isEmpty ||
+          audience != audience.trim() ||
+          audience.length > maxAudienceLength ||
+          !_strictTokenRe.hasMatch(audience)) {
+        throw const PocketCapabilityException(
+          'invalid_request',
+          'audience must be a valid non-empty token <= $maxAudienceLength chars',
+        );
+      }
+    }
+    for (final entry in <(String, String?)>[
+      ('appScopedUserId', appScopedUserId),
+      ('catalogPolicyVersion', catalogPolicyVersion),
+      ('tenantId', tenantId),
+    ]) {
+      final value = entry.$2;
+      if (value != null &&
+          (value.trim().isEmpty ||
+              value != value.trim() ||
+              value.length > maxTokenFieldLength ||
+              !_strictTokenRe.hasMatch(value))) {
+        throw PocketCapabilityException(
+          'invalid_request',
+          '${entry.$1} must be a valid non-empty token <= $maxTokenFieldLength chars',
+        );
+      }
+    }
+    Set<String>? cleanScopes;
+    if (grantedScopes != null) {
+      final out = <String>{};
+      for (final scope in grantedScopes) {
+        if (scope.trim().isEmpty ||
+            scope != scope.trim() ||
+            scope.length > maxTokenFieldLength ||
+            !_strictTokenRe.hasMatch(scope)) {
+          throw const PocketCapabilityException(
+            'invalid_request',
+            'grantedScopes entries must be valid non-empty capability tokens',
+          );
+        }
+        out.add(scope);
+      }
+      cleanScopes = Set<String>.unmodifiable(out);
+    }
     DateTime? expiresAtUtc;
     if (expiresAt != null) {
       expiresAtUtc = expiresAt.toUtc();
@@ -119,6 +179,37 @@ final class PocketOpenPlatformSessionStore {
       sessionId: sessionId,
       policyEpoch: policyEpoch,
       expiresAtUtc: expiresAtUtc,
+      env: env,
+      audience: audience,
+      appScopedUserId: appScopedUserId,
+      catalogPolicyVersion: catalogPolicyVersion,
+      tenantId: tenantId,
+      grantedScopes: cleanScopes,
+    );
+  }
+
+  /// Returns non-secret P2.1 session binding metadata for [appId], or `null`
+  /// if absent or expired. Accessing a live entry promotes it in LRU order.
+  PocketOpenPlatformSessionSnapshot? sessionFor(String appId) {
+    final entry = _entries[appId];
+    if (entry == null) return null;
+    if (_isExpired(entry)) {
+      _entries.remove(appId);
+      return null;
+    }
+    _entries.remove(appId);
+    _entries[appId] = entry;
+    return PocketOpenPlatformSessionSnapshot(
+      appId: appId,
+      sessionId: entry.sessionId,
+      policyEpoch: entry.policyEpoch,
+      expiresAtUtc: entry.expiresAtUtc,
+      env: entry.env,
+      audience: entry.audience,
+      appScopedUserId: entry.appScopedUserId,
+      catalogPolicyVersion: entry.catalogPolicyVersion,
+      tenantId: entry.tenantId,
+      grantedScopes: entry.grantedScopes,
     );
   }
 
@@ -154,18 +245,69 @@ final class PocketOpenPlatformSessionStore {
   }
 }
 
+/// Immutable metadata view of a stored child app session without exposing the
+/// raw bearer token.
+@immutable
+final class PocketOpenPlatformSessionSnapshot {
+  const PocketOpenPlatformSessionSnapshot({
+    required this.appId,
+    this.sessionId,
+    this.policyEpoch,
+    this.expiresAtUtc,
+    this.env,
+    this.audience,
+    this.appScopedUserId,
+    this.catalogPolicyVersion,
+    this.tenantId,
+    this.grantedScopes,
+  });
+
+  final String appId;
+  final String? sessionId;
+  final int? policyEpoch;
+  final DateTime? expiresAtUtc;
+  final String? env;
+  final String? audience;
+  final String? appScopedUserId;
+  final String? catalogPolicyVersion;
+  final String? tenantId;
+  final Set<String>? grantedScopes;
+}
+
+/// Optional native OS permission inspector callback supplied by the Flutter host
+/// (typically backed by `pocket_permissions`'s `PocketSystemPermissions.inspectDenial`).
+typedef PocketOpenPlatformOSPermissionInspector =
+    FutureOr<Map<String, dynamic>> Function(
+      String osPermission, {
+      required String appId,
+      String? scope,
+      bool request,
+    });
+
 final class _CachedOpenPlatformSession {
   const _CachedOpenPlatformSession({
     required this.token,
     this.sessionId,
     this.policyEpoch,
     this.expiresAtUtc,
+    this.env,
+    this.audience,
+    this.appScopedUserId,
+    this.catalogPolicyVersion,
+    this.tenantId,
+    this.grantedScopes,
   });
 
   final String token;
   final String? sessionId;
   final int? policyEpoch;
   final DateTime? expiresAtUtc;
+  final String? env;
+  final String? audience;
+  final String? appScopedUserId;
+  final String? catalogPolicyVersion;
+  final String? tenantId;
+  final Set<String>? grantedScopes;
 }
 
 /// Host-level Open Platform transport configuration for `PocketSystemHost`.
@@ -190,6 +332,7 @@ final class PocketOpenPlatformHostConfig {
     this.getMcpToken,
     this.getMcpAudience,
     this.allowMcpAuth = false,
+    this.inspectOSPermission,
     this.httpClient,
     this.timeout = const Duration(seconds: 15),
     this.maxRequestBodyBytes = 256 * 1024,
@@ -219,6 +362,7 @@ final class PocketOpenPlatformHostConfig {
   final FutureOr<String?> Function()? getMcpToken;
   final FutureOr<String?> Function()? getMcpAudience;
   final bool allowMcpAuth;
+  final PocketOpenPlatformOSPermissionInspector? inspectOSPermission;
   final HttpClient? httpClient;
   final Duration timeout;
   final int maxRequestBodyBytes;
@@ -273,11 +417,122 @@ final class PocketOpenPlatformHostConfig {
     getMcpToken: null,
     getMcpAudience: null,
     allowMcpAuth: false,
+    validateRequest: sessionStore == null
+        ? null
+        : ({
+            required String appId,
+            required String method,
+            required Uri uri,
+            required String auth,
+            required Map<String, String> headers,
+            required Object? rawBody,
+          }) {
+            final session = sessionStore.sessionFor(appId);
+            if (session == null) return;
+            _enforceChildSessionBindings(
+              appId: appId,
+              session: session,
+              uri: uri,
+              headers: headers,
+              rawBody: rawBody,
+            );
+          },
     httpClient: httpClient,
     timeout: timeout,
     maxRequestBodyBytes: maxRequestBodyBytes,
     maxResponseBodyBytes: maxResponseBodyBytes,
   );
+
+  static void _enforceChildSessionBindings({
+    required String appId,
+    required PocketOpenPlatformSessionSnapshot session,
+    required Uri uri,
+    required Map<String, String> headers,
+    required Object? rawBody,
+  }) {
+    final hdrApp = headers['x-pocket-app-id'];
+    if (hdrApp != null && hdrApp != appId) {
+      throw const PocketCapabilityException(
+        'open_platform_app_mismatch',
+        'X-Pocket-App-Id header does not match child app identity',
+      );
+    }
+    final hdrEnv = headers['x-pocket-env'];
+    if (hdrEnv != null && session.env != null && hdrEnv != session.env) {
+      throw const PocketCapabilityException(
+        'open_platform_env_mismatch',
+        'X-Pocket-Env header does not match runtime session environment',
+      );
+    }
+    final hdrAudience = headers['x-pocket-audience'];
+    if (hdrAudience != null &&
+        session.audience != null &&
+        hdrAudience != session.audience) {
+      throw const PocketCapabilityException(
+        'open_platform_audience_mismatch',
+        'X-Pocket-Audience header does not match runtime session audience',
+      );
+    }
+    final hdrTenant = headers['x-pocket-tenant-id'];
+    if (hdrTenant != null &&
+        session.tenantId != null &&
+        hdrTenant != session.tenantId) {
+      throw const PocketCapabilityException(
+        'open_platform_tenant_mismatch',
+        'X-Pocket-Tenant-Id header does not match runtime session tenant',
+      );
+    }
+    if (uri.path.endsWith('/v1/runtime/capabilities/check') && rawBody is Map) {
+      final expApp = rawBody['expectedAppId'];
+      if (expApp is String && expApp.isNotEmpty && expApp != appId) {
+        throw const PocketCapabilityException(
+          'open_platform_app_mismatch',
+          'expectedAppId does not match child app identity',
+        );
+      }
+      final expEnv = rawBody['expectedEnv'];
+      if (expEnv is String &&
+          expEnv.isNotEmpty &&
+          session.env != null &&
+          expEnv != session.env) {
+        throw const PocketCapabilityException(
+          'open_platform_env_mismatch',
+          'expectedEnv does not match runtime session environment',
+        );
+      }
+      final expAud = rawBody['expectedAudience'];
+      if (expAud is String &&
+          expAud.isNotEmpty &&
+          session.audience != null &&
+          expAud != session.audience) {
+        throw const PocketCapabilityException(
+          'open_platform_audience_mismatch',
+          'expectedAudience does not match runtime session audience',
+        );
+      }
+      final expTenant = rawBody['expectedTenantId'];
+      if (expTenant is String &&
+          expTenant.isNotEmpty &&
+          session.tenantId != null &&
+          expTenant != session.tenantId) {
+        throw const PocketCapabilityException(
+          'open_platform_tenant_mismatch',
+          'expectedTenantId does not match runtime session tenant',
+        );
+      }
+      if (session.grantedScopes != null) {
+        final rawCap = rawBody['capability'] ?? rawBody['scope'];
+        if (rawCap is String &&
+            rawCap.isNotEmpty &&
+            !session.grantedScopes!.contains(rawCap)) {
+          throw PocketCapabilityException(
+            'permission_denied',
+            'Capability "$rawCap" is not in granted runtime session scopes',
+          );
+        }
+      }
+    }
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -293,6 +548,7 @@ final class PocketOpenPlatformHostConfig {
           other.getMcpToken == getMcpToken &&
           other.getMcpAudience == getMcpAudience &&
           other.allowMcpAuth == allowMcpAuth &&
+          other.inspectOSPermission == inspectOSPermission &&
           other.httpClient == httpClient &&
           other.timeout == timeout &&
           other.maxRequestBodyBytes == maxRequestBodyBytes &&
@@ -311,6 +567,7 @@ final class PocketOpenPlatformHostConfig {
     getMcpToken,
     getMcpAudience,
     allowMcpAuth,
+    inspectOSPermission,
     httpClient,
     timeout,
     maxRequestBodyBytes,

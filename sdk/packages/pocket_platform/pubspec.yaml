@@ -17,6 +17,8 @@ dev_dependencies:
   flutter_lints: ^5.0.0
   flutter_test:
     sdk: flutter
+  pocket_flutter:
+    path: ../pocket_flutter
 
 flutter:
   plugin:

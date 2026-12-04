@@ -1,0 +1,30 @@
+name: pocket_native_bridge
+description: Optional PocketJS native bridge for system capabilities, host views, native objects, containers, external display handoff, and guest RPC.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pocket_bridge:
+    path: ../pocket_bridge
+  pocket_flutter:
+    path: ../pocket_flutter
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.pocketjs.pocket_native_bridge
+        pluginClass: PocketNativeBridgePlugin
+      ios:
+        pluginClass: PocketNativeBridgePlugin

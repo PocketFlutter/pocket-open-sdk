@@ -23,6 +23,7 @@ import 'pocket_display_geometry.dart';
 import 'pocket_duplex.dart';
 import 'pocket_host_fonts.dart';
 import 'pocket_model.dart';
+import 'pocket_native_view.dart';
 import 'pocket_package.dart';
 import 'pocket_performance.dart';
 import 'pocket_raw_text_input.dart';

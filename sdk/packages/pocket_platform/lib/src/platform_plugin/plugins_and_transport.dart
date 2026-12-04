@@ -470,10 +470,7 @@ final class PocketScreenshotPlugin extends PocketPlugin {
     description: 'Trusted Flutter offscreen screenshot capture provider',
     limits: PocketPluginLimits(
       maxConcurrentRequests: 1,
-      maxActiveStreams: 0,
       maxResponseBytes: maxResponseBytes,
-      maxStreamEvents: 0,
-      maxStreamEventBytes: 0,
     ),
     capabilities: <String, PocketPluginCapability>{
       PocketPlatformCapabilities.screenshot: const PocketPluginCapability(
