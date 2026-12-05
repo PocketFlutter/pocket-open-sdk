@@ -158,6 +158,145 @@ final class PocketPackageStore {
     }
   }
 
+  File _partialBlobFile(String sha256) =>
+      File(path.join(_blobs.path, '.partial-$sha256'));
+
+  /// Returns the byte length of an existing resumable partial blob if valid.
+  Future<int> partialBlobLength(PocketManifestFile file) async {
+    await initialize();
+    final partial = _partialBlobFile(file.sha256);
+    if (!await partial.exists()) return 0;
+    try {
+      final length = await partial.length();
+      if (length <= 0 || length >= file.size) {
+        await partial.delete();
+        return 0;
+      }
+      return length;
+    } on FileSystemException {
+      return 0;
+    }
+  }
+
+  /// Writes or resumes a content-addressed blob download, keeping interrupted
+  /// network progress in `.partial-<sha256>` so HTTP 206 `Range` retries do
+  /// not re-download already-received prefixes while enforcing full-file
+  /// SHA-256 verification before promotion.
+  Future<File> writeResumableBlob({
+    required PocketManifestFile file,
+    required Stream<List<int>> bytes,
+    required PocketCancellationToken cancellation,
+    int resumeOffset = 0,
+    int maxBytes = 256 * 1024 * 1024,
+    void Function(int totalReceived)? onBytes,
+  }) async {
+    await initialize();
+    final cached = await validBlob(file, cancellation: cancellation);
+    if (cached != null) return cached;
+    if (file.size > maxBytes) {
+      throw const PocketPackageException(
+        'file exceeds size limit',
+        code: 'download-size',
+      );
+    }
+    final partial = _partialBlobFile(file.sha256);
+    var effectiveOffset = 0;
+    final digests = <crypto.Digest>[];
+    final converter = crypto.sha256.startChunkedConversion(
+      ChunkedConversionSink<crypto.Digest>.withCallback(digests.addAll),
+    );
+    if (resumeOffset > 0 && await partial.exists()) {
+      final actualPartial = await partial.length();
+      if (actualPartial == resumeOffset && actualPartial < file.size) {
+        effectiveOffset = actualPartial;
+        await for (final existingChunk in partial.openRead()) {
+          cancellation.throwIfCancelled();
+          converter.add(existingChunk);
+        }
+      } else {
+        await partial.delete();
+      }
+    } else if (await partial.exists()) {
+      await partial.delete();
+    }
+
+    final sink = partial.openWrite(
+      mode: effectiveOffset > 0 ? FileMode.append : FileMode.write,
+    );
+    var received = effectiveOffset;
+    var sinkClosed = false;
+    try {
+      if (effectiveOffset > 0) {
+        onBytes?.call(received);
+      }
+      await for (final chunk in bytes) {
+        cancellation.throwIfCancelled();
+        received += chunk.length;
+        if (received > file.size || received > maxBytes) {
+          throw const PocketPackageException(
+            'download exceeded declared size',
+            code: 'download-size',
+          );
+        }
+        sink.add(chunk);
+        converter.add(chunk);
+        onBytes?.call(received);
+      }
+      converter.close();
+      await sink.flush();
+      await sink.close();
+      sinkClosed = true;
+      if (received != file.size || digests.single.toString() != file.sha256) {
+        if (await partial.exists()) await partial.delete();
+        throw const PocketPackageException(
+          'download hash or size mismatch',
+          code: 'download-hash',
+        );
+      }
+      final target = File(path.join(_blobs.path, file.sha256));
+      try {
+        return await partial.rename(target.path);
+      } catch (_) {
+        if (await target.exists()) await target.delete();
+        return await partial.rename(target.path);
+      }
+    } on Object catch (error) {
+      if (!sinkClosed) {
+        await sink.flush().catchError((Object _) {});
+        await sink.close();
+      }
+      if (error is PocketPackageException &&
+          (error.code == 'download-size' || error.code == 'download-hash')) {
+        if (await partial.exists()) await partial.delete();
+      }
+      rethrow;
+    }
+  }
+
+  /// Seeds a single in-memory byte slice into `_blobs/<sha256>` if not already
+  /// cached, returning its content-addressed [PocketManifestFile] descriptor.
+  Future<PocketManifestFile> seedMemoryBlob(
+    Uint8List data, {
+    PocketCancellationToken? cancellation,
+  }) async {
+    final token = cancellation ?? PocketCancellationToken();
+    final sha256 = crypto.sha256.convert(data).toString();
+    final descriptor = PocketManifestFile(
+      sha256: sha256,
+      size: data.length,
+      url: 'blobs/$sha256',
+    );
+    if (await validBlob(descriptor, cancellation: token) == null) {
+      await writeBlob(
+        file: descriptor,
+        bytes: Stream<List<int>>.value(data),
+        cancellation: token,
+        maxBytes: math.max(data.length, 256 * 1024 * 1024),
+      );
+    }
+    return descriptor;
+  }
+
   /// Downloads and verifies a signed package bundle, extracts its
   /// content-addressed blobs, and returns the verified files keyed by SHA-256.
   /// ZIP decoding runs in a Dart isolate; 7z requires [archiveExtractor].

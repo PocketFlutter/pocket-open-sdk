@@ -258,6 +258,7 @@ final class PocketPackageManifest {
     this.assets = const <String, PocketManifestAsset>{},
     this.guestManifest = const PocketGuestManifest(),
     this.worker,
+    this.releaseNotes,
   });
 
   factory PocketPackageManifest.fromJson(Object? value) {
@@ -275,6 +276,25 @@ final class PocketPackageManifest {
           throw const PocketPackageException('asset name must not be empty');
         assets[item.key] = PocketManifestAsset.fromJson(item.value);
       }
+    }
+    Map<String, dynamic>? releaseNotes;
+    final rawReleaseNotes = json['releaseNotes'];
+    if (rawReleaseNotes != null) {
+      if (rawReleaseNotes is! Map) {
+        throw const PocketPackageException(
+          'releaseNotes must be an object',
+          code: 'manifest-release-notes',
+        );
+      }
+      final normalized = Map<String, dynamic>.from(rawReleaseNotes);
+      final encodedLen = utf8.encode(jsonEncode(normalized)).length;
+      if (encodedLen > 32 * 1024) {
+        throw const PocketPackageException(
+          'releaseNotes exceeds 32 KiB limit',
+          code: 'manifest-release-notes',
+        );
+      }
+      releaseNotes = Map<String, dynamic>.unmodifiable(normalized);
     }
     // Guest declaration is top-level to keep it part of the package contract,
     // while `guest` remains accepted for early development manifests.
@@ -315,6 +335,7 @@ final class PocketPackageManifest {
           : Map<String, dynamic>.unmodifiable(
               _object(json['worker'], 'worker descriptor'),
             ),
+      releaseNotes: releaseNotes,
     );
   }
 
@@ -339,6 +360,9 @@ final class PocketPackageManifest {
 
   /// Signed worker bytecode/declaration, linked to a verified loose asset.
   final Map<String, dynamic>? worker;
+
+  /// Optional Ed25519-signed structured release summary for guest OTA banners.
+  final Map<String, dynamic>? releaseNotes;
 
   bool get isBytecode =>
       entryFormat == 'quickjs-bytecode' || entryFormat == 'bytecode';
@@ -365,6 +389,7 @@ final class PocketPackageManifest {
       if (sortedAssets.isNotEmpty) 'assets': sortedAssets,
       ...guestManifest.toJson(),
       if (worker != null) 'worker': worker,
+      if (releaseNotes != null) 'releaseNotes': releaseNotes,
     };
   }
 

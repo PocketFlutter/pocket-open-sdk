@@ -115,6 +115,8 @@ final class PocketVersionInfo implements PocketAdmittedVersion {
     'active': isActive,
     'previous': isPrevious,
     'lastGood': isLastGood,
+    if (package.manifest.payload.releaseNotes != null)
+      'releaseNotes': package.manifest.payload.releaseNotes,
   };
 }
 
@@ -162,6 +164,7 @@ final class _AdmittedPackageRef implements PocketPackageBackedAdmitted {
   Map<String, dynamic> toSummaryJson() => <String, dynamic>{
     'version': version,
     'build': build,
+    'needsActivation': needsActivation,
     'deliveryMode': 'granular',
     'scope': 'all',
     'downloadedFiles': 0,
@@ -169,6 +172,8 @@ final class _AdmittedPackageRef implements PocketPackageBackedAdmitted {
     'downloadedBytes': 0,
     'reusedBytes': 0,
     'updatedComponents': const <String>[],
+    if (package.manifest.payload.releaseNotes != null)
+      'releaseNotes': package.manifest.payload.releaseNotes,
   };
 }
 

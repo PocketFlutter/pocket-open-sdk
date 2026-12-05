@@ -7,6 +7,18 @@ final class PocketDownloadResponse {
   final int? contentLength;
 }
 
+final class PocketRangeDownloadResponse {
+  const PocketRangeDownloadResponse({
+    required this.bytes,
+    required this.isPartialContent,
+    this.contentLength,
+  });
+
+  final Stream<List<int>> bytes;
+  final bool isPartialContent;
+  final int? contentLength;
+}
+
 abstract interface class PocketUpdateTransport {
   Future<PocketDownloadResponse> open(
     Uri uri, {
@@ -15,9 +27,51 @@ abstract interface class PocketUpdateTransport {
   void close() {}
 }
 
+/// Optional HTTP `Range` extension implemented by [DioPocketUpdateTransport]
+/// for resuming interrupted blob transfers without re-downloading prefixes.
+abstract interface class ResumablePocketUpdateTransport
+    implements PocketUpdateTransport {
+  Future<PocketRangeDownloadResponse> openRange(
+    Uri uri, {
+    required int startOffset,
+    required PocketCancellationToken cancellation,
+  });
+}
+
+/// Loads raw bytes for a bundled Flutter asset key, returning `null` if absent.
+typedef PocketEmbeddedAssetLoader =
+    Future<Uint8List?> Function(String assetKey);
+
+/// Describes the immutable bundled package shipped inside the native host app
+/// so the very first OTA check can seed unchanged PAK/code blobs locally and
+/// perform a granular diff instead of downloading a full archive.
+final class PocketEmbeddedBaseline {
+  const PocketEmbeddedBaseline({
+    required this.metadata,
+    required this.guestManifest,
+    required this.loadAsset,
+    this.bytecodeAsset = 'assets/app.qjbc',
+    this.pakAsset = 'assets/app.pak',
+    this.metadataAsset = 'assets/app.bytecode.json',
+  });
+
+  final Map<String, dynamic> metadata;
+  final Object? guestManifest;
+  final PocketEmbeddedAssetLoader loadAsset;
+  final String bytecodeAsset;
+  final String pakAsset;
+  final String metadataAsset;
+
+  String resolveSiblingAsset(String relativePath) {
+    final separator = metadataAsset.lastIndexOf('/');
+    final base = separator < 0 ? '' : metadataAsset.substring(0, separator + 1);
+    return '$base$relativePath';
+  }
+}
+
 /// Dio-backed HTTP(S) transport for signed package updates across all Flutter
 /// platforms, eliminating the redundant `package:http` dependency.
-final class DioPocketUpdateTransport implements PocketUpdateTransport {
+final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
   DioPocketUpdateTransport({
     Dio? dio,
     this.requestTimeout = const Duration(seconds: 20),
@@ -51,6 +105,7 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
     final client = Dio();
     client.httpClientAdapter = IOHttpClientAdapter(
       createHttpClient: () => HttpClient()
+        ..autoUncompress = false
         ..findProxy = (uri) => resolveProxyForUri(uri, forceDirect: forceDirect),
     );
     return client;
@@ -76,9 +131,23 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
     Uri uri, {
     required PocketCancellationToken cancellation,
   }) async {
+    final res = await openRange(uri, startOffset: 0, cancellation: cancellation);
+    return PocketDownloadResponse(
+      bytes: res.bytes,
+      contentLength: res.contentLength,
+    );
+  }
+
+  @override
+  Future<PocketRangeDownloadResponse> openRange(
+    Uri uri, {
+    required int startOffset,
+    required PocketCancellationToken cancellation,
+  }) async {
     if (_closed) throw StateError('update transport is closed');
     cancellation.throwIfCancelled();
     final cancelToken = CancelToken();
+    var activeCancelToken = cancelToken;
     var settled = false;
     unawaited(
       cancellation.whenCancelled.then((_) {
@@ -87,12 +156,16 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
         }
       }),
     );
+    final headers = startOffset > 0
+        ? <String, dynamic>{'Range': 'bytes=$startOffset-'}
+        : null;
     late Response<ResponseBody> response;
     try {
       response = await _guard(
         _dio.getUri<ResponseBody>(
           uri,
           options: Options(
+            headers: headers,
             responseType: ResponseType.stream,
             validateStatus: (_) => true,
           ),
@@ -107,6 +180,7 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
         _dio.close(force: true);
         _dio = _createDefaultDio(forceDirect: true);
         final retryCancel = CancelToken();
+        activeCancelToken = retryCancel;
         unawaited(
           cancellation.whenCancelled.then((_) {
             if (!settled && !retryCancel.isCancelled) {
@@ -119,6 +193,7 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
             _dio.getUri<ResponseBody>(
               uri,
               options: Options(
+                headers: headers,
                 responseType: ResponseType.stream,
                 validateStatus: (_) => true,
               ),
@@ -158,8 +233,15 @@ final class DioPocketUpdateTransport implements PocketUpdateTransport {
       );
     }
     final declaredLength = body.contentLength;
-    return PocketDownloadResponse(
-      bytes: _body(body, cancelToken, () => settled = true, uri, cancellation),
+    return PocketRangeDownloadResponse(
+      bytes: _body(
+        body,
+        activeCancelToken,
+        () => settled = true,
+        uri,
+        cancellation,
+      ),
+      isPartialContent: startOffset > 0 && statusCode == 206,
       contentLength: declaredLength >= 0 ? declaredLength : null,
     );
   }
@@ -326,6 +408,7 @@ final class PocketPreparedPackage implements PocketPackageBackedAdmitted {
   Map<String, dynamic> toSummaryJson() => <String, dynamic>{
     'version': version,
     'build': build,
+    'needsActivation': needsActivation,
     'deliveryMode': deliveryMode.name,
     'scope': target.scope.name,
     if (target.resource != null) 'targetResource': target.resource,
@@ -334,6 +417,8 @@ final class PocketPreparedPackage implements PocketPackageBackedAdmitted {
     'downloadedBytes': downloadedBytes,
     'reusedBytes': reusedBytes,
     'updatedComponents': updatedComponents,
+    if (package.manifest.payload.releaseNotes != null)
+      'releaseNotes': package.manifest.payload.releaseNotes,
   };
 }
 

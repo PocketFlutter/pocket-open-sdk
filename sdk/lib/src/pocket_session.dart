@@ -350,7 +350,9 @@ final class PocketSession extends ChangeNotifier {
     if (updateConfig != null && updateConfig.configured) {
       final updates = await updateConfig.createUpdateDriver(
         appId: appId,
-        metadata: _metadata,
+        metadata: _downloadOnOpen
+            ? (Map<String, dynamic>.from(_metadata)..remove('bytecodeBytes'))
+            : _metadata,
         manifest: manifestJson,
       );
       if (updates == null) {
@@ -600,6 +602,11 @@ final class PocketSession extends ChangeNotifier {
       if (_updates != null)
         for (final version in await _updates!.listAdmittedVersions()) version.toJson(),
     ];
+    final canRollback =
+        versions.any(
+          (v) => v['previous'] == true && v['active'] != true,
+        ) ||
+        (!_downloadOnOpen && active != null);
     return <String, dynamic>{
       'configured': _updates != null,
       'stage': stage,
@@ -611,6 +618,7 @@ final class PocketSession extends ChangeNotifier {
           : active?.build ?? _embeddedBuild,
       'availableVersion': _candidate?.version,
       'preparedUpdate': _candidate?.toSummaryJson(),
+      'canRollback': canRollback,
       'versions': versions,
       'lastError': lastError,
     };

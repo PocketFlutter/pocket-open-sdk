@@ -138,7 +138,7 @@ final class PocketCanvasPainter extends CustomPainter {
       ..isAntiAlias = true;
     final shaderPaint = Paint();
     final verticesPaint = Paint();
-    final imagePaint = Paint()..filterQuality = FilterQuality.low;
+    final imagePaint = Paint()..filterQuality = FilterQuality.medium;
 
     final roundedClipTracker = _PocketRoundedClipTracker(
       viewportRect: Rect.fromLTWH(0, 0, width, height),
@@ -481,7 +481,7 @@ final class PocketCanvasPainter extends CustomPainter {
             final tint = op.tint;
             imagePaint
               ..filterQuality = (imageLinear[op.asset] ?? true)
-                  ? FilterQuality.low
+                  ? FilterQuality.medium
                   : FilterQuality.none
               ..colorFilter = tint == null
                   ? null
@@ -691,7 +691,9 @@ final class PocketCanvasPainter extends CustomPainter {
       try {
         final paint = Paint()
           ..shader = shader
-          ..filterQuality = FilterQuality.low;
+          ..filterQuality = (imageLinear[first.asset] ?? true)
+              ? FilterQuality.medium
+              : FilterQuality.none;
         if (layer != null) paint.colorFilter = _meshTintFilter(layer);
         // Active scissor clip for `first.clip` is already synchronized by caller.
         canvas.drawVertices(vertices, BlendMode.modulate, paint);

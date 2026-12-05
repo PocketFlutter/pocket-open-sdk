@@ -150,10 +150,15 @@ extension _PocketSessionBridgeAndMount on PocketSession {
         allowedHttpOrigins: config.workerHttpOrigins,
         limits: PocketWorkerLimits(
           // Workers are independent realms, not an escape from the app's
-          // approved per-realm heap cap. Keep their smaller default budget.
+          // approved per-realm heap cap. Keep their smaller default budget,
+          // while granting 50ms turn budget & 35ms/50ms window quota for
+          // multi-rollout tactical search & 16k-pair resonance indexing.
           heapBytes: memoryLimits.heapLimitBytes == null
               ? 16 * 1024 * 1024
               : memoryLimits.heapLimitBytes!.clamp(64 * 1024, 16 * 1024 * 1024),
+          turnBudgetMicros: 50000,
+          windowMicros: 50000,
+          quotaMicros: 35000,
         ),
       ).program;
     } else if (manifest.requiredCapabilities.contains('runtime.worker')) {

@@ -29,6 +29,8 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     required this.trustedKeys,
     required this.store,
     PocketUpdateTransport? transport,
+    Iterable<Uri> fallbackManifestUris = const <Uri>[],
+    this.embeddedBaseline,
     this.hostVersion = 1,
     this.expectedProtocol = 1,
     this.maxRetries = 2,
@@ -46,11 +48,14 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     this.trustPolicyUri,
     Iterable<String> debugHttpHosts = const <String>[],
   }) : transport = transport ?? HttpPocketUpdateTransport(),
+       fallbackManifestUris = List<Uri>.unmodifiable(fallbackManifestUris),
        debugHttpHosts = Set<String>.unmodifiable(
          debugHttpHosts.map((host) => host.toLowerCase()),
        );
 
   final Uri manifestUri;
+  final List<Uri> fallbackManifestUris;
+  final PocketEmbeddedBaseline? embeddedBaseline;
   final String appId;
   final Map<String, List<int>> trustedKeys;
   final PocketPackageStore store;
@@ -195,6 +200,141 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
   @override
   void dispose() => transport.close();
 
+  Future<PocketPackageManifest?> _seedAndBuildEmbeddedBaseline(
+    PocketCancellationToken token,
+  ) async {
+    final embedded = embeddedBaseline;
+    if (embedded == null) return null;
+    try {
+      final entryBytes = await embedded.loadAsset(embedded.bytecodeAsset);
+      final pakBytes = await embedded.loadAsset(embedded.pakAsset);
+      if (entryBytes == null ||
+          entryBytes.isEmpty ||
+          pakBytes == null ||
+          pakBytes.isEmpty) {
+        return null;
+      }
+      final filesBySha = <String, PocketManifestFile>{};
+      final entryFile = await _store.seedMemoryBlob(
+        entryBytes,
+        cancellation: token,
+      );
+      filesBySha[entryFile.sha256] = entryFile;
+
+      // Seed both whole-PAK blob (for legacy monolithic PAK manifests) and
+      // individual named entry/metadata slices (for granular PAK manifests).
+      final wholePakFile = await _store.seedMemoryBlob(
+        pakBytes,
+        cancellation: token,
+      );
+      List<PocketPakPart> pakParts;
+      try {
+        pakParts = parsePocketPakLayout(pakBytes);
+        for (final part in pakParts) {
+          final slice = Uint8List.sublistView(
+            pakBytes,
+            part.offset,
+            part.offset + part.size,
+          );
+          final seeded = await _store.seedMemoryBlob(
+            slice,
+            cancellation: token,
+          );
+          filesBySha[seeded.sha256] = seeded;
+        }
+      } on PocketPackageException {
+        pakParts = <PocketPakPart>[
+          PocketPakPart(
+            offset: 0,
+            sha256: wholePakFile.sha256,
+            size: pakBytes.length,
+          ),
+        ];
+        filesBySha[wholePakFile.sha256] = wholePakFile;
+      }
+
+      final assets = <String, PocketManifestAsset>{};
+      Map<String, dynamic>? workerDesc;
+      final rawWorker = embedded.metadata['worker'];
+      if (rawWorker is Map) {
+        final workerMap = Map<String, dynamic>.from(rawWorker);
+        final rawBc = workerMap['bytecode'];
+        if (rawBc is Map && rawBc['path'] is String) {
+          final relPath = rawBc['path'] as String;
+          final workerBytes = await embedded.loadAsset(
+            embedded.resolveSiblingAsset(relPath),
+          );
+          if (workerBytes != null && workerBytes.isNotEmpty) {
+            final workerFile = await _store.seedMemoryBlob(
+              workerBytes,
+              cancellation: token,
+            );
+            filesBySha[workerFile.sha256] = workerFile;
+            assets[relPath] = PocketManifestAsset(
+              sha256: workerFile.sha256,
+              size: workerFile.size,
+            );
+            workerDesc = workerMap;
+          }
+        }
+      }
+
+      final guestManifest = PocketGuestManifest.fromJson(
+        embedded.guestManifest,
+      );
+      final guestManifestRaw = embedded.guestManifest;
+      final rawVersion =
+          embedded.metadata['version'] ??
+          (guestManifestRaw is Map ? guestManifestRaw['version'] : null);
+      final version = rawVersion is String && rawVersion.isNotEmpty
+          ? rawVersion
+          : '0.0.0';
+      final build = resolvePocketEmbeddedBuild(
+        embedded.metadata,
+        embedded.guestManifest,
+        requireBuild: false,
+      );
+      final runtimeAbi = embedded.metadata['runtimeAbi'] is String
+          ? embedded.metadata['runtimeAbi'] as String
+          : expectedRuntimeAbi;
+      final entryFormat = embedded.metadata['entryFormat'] is String
+          ? embedded.metadata['entryFormat'] as String
+          : 'quickjs-bytecode';
+
+      final sortedFiles = filesBySha.values.toList()
+        ..sort((a, b) => a.sha256.compareTo(b.sha256));
+      return PocketPackageManifest(
+        schemaVersion: 1,
+        appId: appId,
+        version: version,
+        build: math.max(1, build),
+        protocol: expectedProtocol,
+        minHostVersion: 1,
+        entry: PocketManifestEntry(
+          sha256: entryFile.sha256,
+          size: entryFile.size,
+        ),
+        entryFormat: entryFormat,
+        runtimeAbi: runtimeAbi,
+        pak: PocketPakManifest(
+          sha256: wholePakFile.sha256,
+          size: pakBytes.length,
+          parts: pakParts,
+        ),
+        files: List<PocketManifestFile>.unmodifiable(sortedFiles),
+        assets: Map<String, PocketManifestAsset>.unmodifiable(assets),
+        guestManifest: guestManifest,
+        worker: workerDesc == null
+            ? null
+            : Map<String, dynamic>.unmodifiable(workerDesc),
+      );
+    } on PocketUpdateCancellation {
+      rethrow;
+    } on Object {
+      return null;
+    }
+  }
+
   Future<PocketPreparedPackage> prepare({
     PocketCancellationToken? cancellation,
     PocketUpdateProgressCallback? onProgress,
@@ -224,6 +364,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     final fetched = await _fetchManifest(token, onProgress);
     final signed = fetched.signed;
     final artifactManifestUri = fetched.uri;
+    final originManifestUri = fetched.originUri;
     await verifier.verify(signed);
     final currentGood = await _store.lastGood(verifier: verifier);
     final currentActive = await _store.active(verifier: verifier);
@@ -233,13 +374,19 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     // the anti-downgrade floor below. Never write this fact back to the store.
     final effectiveActive = mountedPackage ?? currentActive;
     final baselinePackage = effectiveActive ?? currentGood;
-    if (target.scope != PocketUpdateScope.all && baselinePackage == null) {
+    final embeddedManifest = baselinePackage == null
+        ? await _seedAndBuildEmbeddedBaseline(token)
+        : null;
+    final baselineManifest =
+        baselinePackage?.manifest.payload ?? embeddedManifest;
+    final hasLocalBaseline = baselineManifest != null;
+    if (target.scope != PocketUpdateScope.all && !hasLocalBaseline) {
       throw PocketPackageException(
         'granular ${target.scope.name} update requires an already-downloaded package baseline',
         code: 'update-baseline-missing',
       );
     }
-    final hasBaseline = minimumBuild > 0 || baselinePackage != null;
+    final hasBaseline = minimumBuild > 0 || hasLocalBaseline;
     _enforceReleaseAdmission(signed.payload, <PocketPackage?>[
       currentGood,
       currentActive,
@@ -249,12 +396,12 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       await _store.seedBlobsFromPackage(baselinePackage, cancellation: token);
     }
     final diff = _computeManifestDiff(
-      baselinePackage?.manifest.payload,
+      baselineManifest,
       signed.payload,
     );
     _enforceTargetScope(
       target: target,
-      baseline: baselinePackage?.manifest.payload,
+      baseline: baselineManifest,
       candidate: signed.payload,
       diff: diff,
     );
@@ -300,7 +447,15 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
         target.scope != PocketUpdateScope.all) {
       resolvedMode = PocketUpdateMode.granular;
     } else {
-      resolvedMode = (baselinePackage == null && signed.payload.bundle != null)
+      final embeddedShas = embeddedManifest?.files
+          .map((file) => file.sha256)
+          .toSet();
+      final embeddedReusesAnyBlob =
+          embeddedShas != null &&
+          files.any((file) => embeddedShas.contains(file.sha256));
+      final hasEffectiveBaseline =
+          baselinePackage != null || embeddedReusesAnyBlob;
+      resolvedMode = (!hasEffectiveBaseline && signed.payload.bundle != null)
           ? PocketUpdateMode.zip
           : PocketUpdateMode.granular;
     }
@@ -324,6 +479,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       final included = bundle.blobs?.toSet();
       blobs.addAll(
         await _downloadBundleZip(
+          originManifestUri: originManifestUri,
           artifactManifestUri: artifactManifestUri,
           bundle: bundle,
           expectedFiles: included == null
@@ -394,6 +550,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       for (final file in missingFiles) {
         token.throwIfCancelled();
         final blob = await _download(
+          originManifestUri,
           artifactManifestUri,
           file,
           token,

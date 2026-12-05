@@ -12,10 +12,10 @@ final class PocketPakBlobEntry {
   final int dtype;
 }
 
-int _fnv1a32(String text) {
+int _fnv1a32(List<int> bytes) {
   var hash = 0x811c9dc5;
-  for (var i = 0; i < text.length; i++) {
-    hash ^= text.codeUnitAt(i);
+  for (var i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i] & 0xff;
     hash = (hash * 0x01000193) & 0xffffffff;
   }
   return hash;
@@ -89,7 +89,7 @@ Uint8List encodePocketPak(List<PocketPakBlobEntry> entriesIn) {
     final entryOffset = dirOffset + index * _pakEntrySize;
     final entry = entries[index];
     final nameBytes = encodedNames[index];
-    view.setUint32(entryOffset + 0, _fnv1a32(entry.key), Endian.little);
+    view.setUint32(entryOffset + 0, _fnv1a32(nameBytes), Endian.little);
     view.setUint32(entryOffset + 4, blobOffsets[index], Endian.little);
     view.setUint32(entryOffset + 8, entry.data.length, Endian.little);
     view.setUint32(entryOffset + 12, nameOffsets[index], Endian.little);
@@ -109,6 +109,143 @@ Uint8List encodePocketPak(List<PocketPakBlobEntry> entriesIn) {
     );
   }
   return out;
+}
+
+/// Parses a binary `.pak` archive into ordered, gap-free [PocketPakPart] slices
+/// (`metadata` for header/directory/padding and `blob` for each named entry).
+List<PocketPakPart> parsePocketPakLayout(Uint8List file) {
+  if (file.length < _pakHeaderSize) {
+    throw const PocketPackageException(
+      'PAK is smaller than header size',
+      code: 'pak-layout',
+    );
+  }
+  final view = ByteData.sublistView(file);
+  if (view.getUint32(0, Endian.little) != _pakMagic ||
+      view.getUint16(4, Endian.little) != _pakVersion) {
+    throw const PocketPackageException(
+      'invalid PAK magic or version',
+      code: 'pak-layout',
+    );
+  }
+  final entryCount = view.getUint32(8, Endian.little);
+  final directoryOffset = view.getUint32(12, Endian.little);
+  final namesOffset = view.getUint32(16, Endian.little);
+  final blobsOffset = view.getUint32(20, Endian.little);
+  final declaredSize = view.getUint32(24, Endian.little);
+  final directoryEnd = directoryOffset + entryCount * _pakEntrySize;
+  if (declaredSize != file.length ||
+      directoryOffset < _pakHeaderSize ||
+      directoryEnd > namesOffset ||
+      namesOffset > blobsOffset ||
+      blobsOffset > file.length) {
+    throw const PocketPackageException(
+      'invalid PAK header offsets',
+      code: 'pak-layout',
+    );
+  }
+  final ranges = <({int offset, int size, String key, int dtype})>[];
+  final seenKeys = <String>{};
+  for (var index = 0; index < entryCount; index++) {
+    final entryOffset = directoryOffset + index * _pakEntrySize;
+    final blobOffset = view.getUint32(entryOffset + 4, Endian.little);
+    final blobSize = view.getUint32(entryOffset + 8, Endian.little);
+    final nameOffset = view.getUint32(entryOffset + 12, Endian.little);
+    final nameSize = view.getUint16(entryOffset + 16, Endian.little);
+    final dtype = file[entryOffset + 18];
+    if (nameSize <= 0 ||
+        namesOffset + nameOffset + nameSize > blobsOffset ||
+        blobOffset < blobsOffset ||
+        blobSize <= 0 ||
+        blobOffset + blobSize > file.length) {
+      throw const PocketPackageException(
+        'invalid or empty PAK directory entry',
+        code: 'pak-layout',
+      );
+    }
+    final String key;
+    try {
+      key = utf8.decode(
+        Uint8List.sublistView(
+          file,
+          namesOffset + nameOffset,
+          namesOffset + nameOffset + nameSize,
+        ),
+      );
+    } on FormatException {
+      throw const PocketPackageException(
+        'invalid UTF-8 in PAK directory key',
+        code: 'pak-layout',
+      );
+    }
+    if (key.isEmpty ||
+        key.trim() != key ||
+        _hasControlChars(key) ||
+        !seenKeys.add(key)) {
+      throw PocketPackageException(
+        'invalid or duplicate PAK directory key $key',
+        code: 'pak-layout',
+      );
+    }
+    ranges.add((offset: blobOffset, size: blobSize, key: key, dtype: dtype));
+  }
+  ranges.sort((a, b) => a.offset.compareTo(b.offset));
+  for (var i = 1; i < ranges.length; i++) {
+    if (ranges[i].offset < ranges[i - 1].offset + ranges[i - 1].size) {
+      throw const PocketPackageException(
+        'overlapping or aliased PAK blob ranges',
+        code: 'pak-layout',
+      );
+    }
+  }
+  final parts = <PocketPakPart>[];
+  var cursor = 0;
+  String sliceSha(int start, int end) =>
+      crypto.sha256.convert(Uint8List.sublistView(file, start, end)).toString();
+  for (final range in ranges) {
+    if (range.offset > cursor) {
+      parts.add(
+        PocketPakPart(
+          offset: cursor,
+          size: range.offset - cursor,
+          sha256: sliceSha(cursor, range.offset),
+          kind: 'metadata',
+        ),
+      );
+    }
+    parts.add(
+      PocketPakPart(
+        offset: range.offset,
+        size: range.size,
+        sha256: sliceSha(range.offset, range.offset + range.size),
+        kind: 'blob',
+        key: range.key,
+        dtype: range.dtype,
+      ),
+    );
+    cursor = range.offset + range.size;
+  }
+  if (cursor < file.length) {
+    parts.add(
+      PocketPakPart(
+        offset: cursor,
+        size: file.length - cursor,
+        sha256: sliceSha(cursor, file.length),
+        kind: 'metadata',
+      ),
+    );
+  }
+  if (parts.isEmpty && file.isNotEmpty) {
+    parts.add(
+      PocketPakPart(
+        offset: 0,
+        size: file.length,
+        sha256: sliceSha(0, file.length),
+        kind: 'metadata',
+      ),
+    );
+  }
+  return List<PocketPakPart>.unmodifiable(parts);
 }
 
 Future<void> _verifyPakAnnotations(

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 
@@ -38,8 +39,10 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
     this.trustRootKeyId,
     this.trustRootPublicKey,
     this.trustPolicyUrl,
+    List<String> fallbackUrls = const <String>[],
     List<String> debugHttpHosts = const <String>[],
-  }) : _debugHttpHosts = debugHttpHosts;
+  }) : _fallbackUrls = fallbackUrls,
+       _debugHttpHosts = debugHttpHosts;
 
   const PocketUpdateConfig.fromEnvironment()
     : url = const String.fromEnvironment('POCKET_UPDATE_URL'),
@@ -58,6 +61,9 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
         'POCKET_TRUST_ROOT_PUBLIC_KEY',
       ),
       trustPolicyUrl = const String.fromEnvironment('POCKET_TRUST_POLICY_URL'),
+      _fallbackUrls = const <String>[
+        String.fromEnvironment('POCKET_UPDATE_FALLBACK_URL'),
+      ],
       _debugHttpHosts = const <String>[
         String.fromEnvironment('POCKET_UPDATE_DEBUG_HTTP_HOST'),
       ];
@@ -92,7 +98,16 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
       trustRootPublicKey?.isNotEmpty == true &&
       trustPolicyUrl?.isNotEmpty == true;
 
+  final List<String> _fallbackUrls;
   final List<String> _debugHttpHosts;
+
+  /// Optional mirror manifest URLs tried sequentially if the primary source is
+  /// unreachable or times out. Every mirror still undergoes full Ed25519 +
+  /// SHA-256 + QuickJS ABI verification.
+  List<String> get fallbackUrls =>
+      _fallbackUrls.length == 1 && _fallbackUrls.first.isEmpty
+      ? const <String>[]
+      : _fallbackUrls.where((item) => item.trim().isNotEmpty).toList(growable: false);
 
   @override
   List<String> get debugHttpHosts =>
@@ -129,6 +144,13 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
     );
   }
 
+  List<Uri> fallbackManifestUris() {
+    validate();
+    return <Uri>[
+      for (final raw in fallbackUrls) Uri.parse(raw.trim()),
+    ];
+  }
+
   @override
   void validate() {
     final endpointFields = <String>[baseUrl, hostVersion, packageVersion];
@@ -149,6 +171,17 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
           index.hasFragment ||
           !index.path.endsWith('/latest.json')) {
         throw const FormatException('Invalid package index URL');
+      }
+    }
+    for (final rawFallback in fallbackUrls) {
+      final parsed = Uri.tryParse(rawFallback.trim());
+      if (parsed == null ||
+          !parsed.hasScheme ||
+          parsed.host.isEmpty ||
+          (parsed.scheme != 'https' && parsed.scheme != 'http') ||
+          parsed.userInfo.isNotEmpty ||
+          parsed.hasFragment) {
+        throw FormatException('Invalid fallback update URL: $rawFallback');
       }
     }
     if (hasEndpoint && !_structuredEndpointConfigured) {
@@ -219,6 +252,7 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
           trustRootKeyId == other.trustRootKeyId &&
           trustRootPublicKey == other.trustRootPublicKey &&
           trustPolicyUrl == other.trustPolicyUrl &&
+          listEquals(fallbackUrls, other.fallbackUrls) &&
           listEquals(debugHttpHosts, other.debugHttpHosts);
 
   @override
@@ -234,6 +268,7 @@ final class PocketUpdateConfig implements PocketUpdateSpec {
     trustRootKeyId,
     trustRootPublicKey,
     trustPolicyUrl,
+    Object.hashAll(fallbackUrls),
     Object.hashAll(debugHttpHosts),
   );
 }
@@ -243,6 +278,7 @@ Future<PocketUpdateCoordinator?> createPocketUpdateCoordinatorFromSpec({
   required PocketUpdateSpec? updateConfig,
   required Map<String, dynamic> metadata,
   required Object? manifest,
+  PocketEmbeddedBaseline? embeddedBaseline,
 }) async {
   if (updateConfig == null || !updateConfig.configured) return null;
   _requireRemoteCode('Signed package updates');
@@ -263,8 +299,34 @@ Future<PocketUpdateCoordinator?> createPocketUpdateCoordinatorFromSpec({
           rootPublicKey: base64Decode(updateConfig.trustRootPublicKey!),
         )
       : null;
+  final fallbackUris = updateConfig is PocketUpdateConfig
+      ? updateConfig.fallbackManifestUris()
+      : const <Uri>[];
+  final rawBytecodeBytes = metadata['bytecodeBytes'];
+  final hasEmbeddedBytecode = rawBytecodeBytes is num && rawBytecodeBytes > 0;
+  final resolvedEmbedded =
+      embeddedBaseline ??
+      (hasEmbeddedBytecode
+          ? PocketEmbeddedBaseline(
+              metadata: metadata,
+              guestManifest: manifest,
+              loadAsset: (assetKey) async {
+                try {
+                  final data = await rootBundle.load(assetKey);
+                  return data.buffer.asUint8List(
+                    data.offsetInBytes,
+                    data.lengthInBytes,
+                  );
+                } on Object {
+                  return null;
+                }
+              },
+            )
+          : null);
   return PocketUpdateCoordinator(
     manifestUri: updateConfig.manifestUri(appId),
+    fallbackManifestUris: fallbackUris,
+    embeddedBaseline: resolvedEmbedded,
     appId: appId,
     trustedKeys: updateConfig.trustPolicyConfigured
         ? const <String, List<int>>{}

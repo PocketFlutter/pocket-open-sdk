@@ -1,16 +1,66 @@
 part of '../pocket_update.dart';
 
 extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
-  // Resolve the fixed catalog on every check. Keep the resolved manifest URI
-  // local to this preparation so another check cannot change its blob base.
-  Future<({PocketSignedManifest signed, Uri uri})> _fetchManifest(
+  Duration _retryBackoff(int attempt) {
+    if (retryDelay <= Duration.zero) return Duration.zero;
+    final shift = attempt < 0 ? 0 : (attempt > 4 ? 4 : attempt);
+    final scaledMs = retryDelay.inMilliseconds * (1 << shift);
+    return Duration(milliseconds: math.min(scaledMs, 4000));
+  }
+
+  List<Uri> get _candidateManifestUris => <Uri>[
+    manifestUri,
+    for (final fallback in fallbackManifestUris)
+      if (fallback != manifestUri) fallback,
+  ];
+
+  // Resolve the fixed catalog on every check, failing over across configured
+  // fallback mirrors on transient network/HTTP failures while failing closed on
+  // deterministic signature or manifest-integrity errors.
+  Future<({PocketSignedManifest signed, Uri uri, Uri originUri})> _fetchManifest(
     PocketCancellationToken token,
     PocketUpdateProgressCallback? callback,
   ) async {
-    final first = await _fetchManifestBytes(manifestUri, token, callback);
+    Object? lastTransientError;
+    for (final candidateOrigin in _candidateManifestUris) {
+      try {
+        return await _fetchManifestFromOrigin(candidateOrigin, token, callback);
+      } on PocketUpdateCancellation {
+        rethrow;
+      } on PocketPackageException catch (error) {
+        if (error.code != 'manifest-download' &&
+            error.code != 'http' &&
+            error.code != 'http-timeout') {
+          rethrow;
+        }
+        lastTransientError = error;
+      } catch (error) {
+        lastTransientError = error;
+      }
+    }
+    if (lastTransientError is PocketPackageException) {
+      throw lastTransientError;
+    }
+    throw PocketPackageException(
+      'failed to fetch manifest: $lastTransientError',
+      code: 'manifest-download',
+    );
+  }
+
+  Future<({PocketSignedManifest signed, Uri uri, Uri originUri})>
+  _fetchManifestFromOrigin(
+    Uri originUri,
+    PocketCancellationToken token,
+    PocketUpdateProgressCallback? callback,
+  ) async {
+    final first = await _fetchManifestBytes(originUri, token, callback);
     final value = jsonDecode(utf8.decode(first));
     if (value is! Map || value['kind'] != 'pocket-editor-package-index') {
-      return (signed: PocketSignedManifest.fromBytes(first), uri: manifestUri);
+      return (
+        signed: PocketSignedManifest.fromBytes(first),
+        uri: originUri,
+        originUri: originUri,
+      );
     }
     final latest = value['latest'];
     if (value['schemaVersion'] != 1 ||
@@ -23,13 +73,13 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         code: 'manifest-index',
       );
     }
-    final uri = manifestUri.resolve(latest['manifestUrl'] as String);
-    if (uri.scheme != manifestUri.scheme ||
-        uri.host != manifestUri.host ||
-        uri.port != manifestUri.port ||
+    final uri = originUri.resolve(latest['manifestUrl'] as String);
+    if (uri.scheme != originUri.scheme ||
+        uri.host != originUri.host ||
+        uri.port != originUri.port ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment ||
-        uri == manifestUri) {
+        uri == originUri) {
       throw const PocketPackageException(
         'package index manifest escaped its origin or references itself',
         code: 'manifest-url',
@@ -48,7 +98,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         code: 'manifest-index',
       );
     }
-    return (signed: signed, uri: uri);
+    return (signed: signed, uri: uri, originUri: originUri);
   }
 
   Future<Uint8List> _fetchManifestBytes(
@@ -130,8 +180,8 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     }
   }
 
-
   Future<File> _download(
+    Uri originManifestUri,
     Uri artifactManifestUri,
     PocketManifestFile file,
     PocketCancellationToken token,
@@ -150,17 +200,58 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
       );
     }
     final uri = artifactManifestUri.resolve(file.url);
-    if (uri.scheme != manifestUri.scheme ||
-        uri.host != manifestUri.host ||
-        uri.port != manifestUri.port) {
+    if (uri.scheme != originManifestUri.scheme ||
+        uri.host != originManifestUri.host ||
+        uri.port != originManifestUri.port) {
       throw const PocketPackageException(
         'manifest file escaped manifest origin',
         code: 'manifest-url',
       );
     }
     Object? lastError;
+    final activeTransport = transport;
+    final resumableTransport =
+        activeTransport is ResumablePocketUpdateTransport
+        ? activeTransport
+        : null;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
+        if (resumableTransport != null) {
+          final partialLen = await _store.partialBlobLength(file);
+          final response = await resumableTransport.openRange(
+            uri,
+            startOffset: partialLen,
+            cancellation: token,
+          );
+          final effectiveResume = response.isPartialContent ? partialLen : 0;
+          final expectedRemaining = file.size - effectiveResume;
+          if (response.contentLength != null &&
+              response.contentLength != expectedRemaining) {
+            throw const PocketPackageException(
+              'download size differs from manifest',
+              code: 'download-size',
+            );
+          }
+          return await _store.writeResumableBlob(
+            file: file,
+            bytes: response.bytes,
+            resumeOffset: effectiveResume,
+            cancellation: token,
+            maxBytes: maxFileBytes,
+            onBytes: (received) => _report(
+              callback,
+              PocketUpdateProgress(
+                stage: attempt == 0
+                    ? PocketUpdateStage.downloading
+                    : PocketUpdateStage.retry,
+                downloadedBytes: completed + received,
+                totalBytes: totalToDownload,
+                fileSha256: file.sha256,
+                attempt: attempt,
+              ),
+            ),
+          );
+        }
         final response = await transport.open(uri, cancellation: token);
         if (response.contentLength != null &&
             response.contentLength != file.size) {
@@ -195,18 +286,21 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         }
         lastError = error;
         if (attempt >= maxRetries) break;
+        final resumedSoFar = resumableTransport != null
+            ? await _store.partialBlobLength(file)
+            : 0;
         _report(
           callback,
           PocketUpdateProgress(
             stage: PocketUpdateStage.retry,
-            downloadedBytes: completed,
+            downloadedBytes: completed + resumedSoFar,
             totalBytes: totalToDownload,
             attempt: attempt + 1,
             fileSha256: file.sha256,
           ),
         );
         await Future.any(<Future<void>>[
-          Future<void>.delayed(retryDelay),
+          Future<void>.delayed(_retryBackoff(attempt)),
           token.whenCancelled.then<void>(
             (_) => throw const PocketUpdateCancellation(),
           ),
@@ -225,6 +319,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
   }
 
   Future<Map<String, File>> _downloadBundleZip({
+    required Uri originManifestUri,
     required Uri artifactManifestUri,
     required PocketManifestBundle bundle,
     required List<PocketManifestFile> expectedFiles,
@@ -244,9 +339,9 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
       );
     }
     final uri = artifactManifestUri.resolve(bundle.url);
-    if (uri.scheme != manifestUri.scheme ||
-        uri.host != manifestUri.host ||
-        uri.port != manifestUri.port) {
+    if (uri.scheme != originManifestUri.scheme ||
+        uri.host != originManifestUri.host ||
+        uri.port != originManifestUri.port) {
       throw const PocketPackageException(
         'manifest bundle escaped manifest origin',
         code: 'manifest-url',
@@ -302,7 +397,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
           ),
         );
         await Future.any(<Future<void>>[
-          Future<void>.delayed(retryDelay),
+          Future<void>.delayed(_retryBackoff(attempt)),
           token.whenCancelled.then<void>(
             (_) => throw const PocketUpdateCancellation(),
           ),
@@ -320,7 +415,6 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     );
   }
 
-
   Future<PocketDownloadResponse> _openWithRetry(
     Uri uri,
     PocketCancellationToken token,
@@ -335,7 +429,13 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         rethrow;
       } catch (error) {
         lastError = error;
-        if (attempt >= maxRetries) break;
+        final isDeterministicHttpMiss =
+            error is PocketPackageException &&
+            error.code == 'http' &&
+            (error.message.contains('HTTP 404 ') ||
+                error.message.contains('HTTP 401 ') ||
+                error.message.contains('HTTP 403 '));
+        if (isDeterministicHttpMiss || attempt >= maxRetries) break;
         _report(
           callback,
           PocketUpdateProgress(
@@ -344,7 +444,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
           ),
         );
         await Future.any(<Future<void>>[
-          Future<void>.delayed(retryDelay),
+          Future<void>.delayed(_retryBackoff(attempt)),
           token.whenCancelled.then<void>(
             (_) => throw const PocketUpdateCancellation(),
           ),
@@ -357,20 +457,26 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     );
   }
 
-  void _validateManifestUri() {
-    final scheme = manifestUri.scheme.toLowerCase();
+  void _validateSingleManifestUri(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
     final loopback =
-        manifestUri.host == '127.0.0.1' ||
-        manifestUri.host == 'localhost' ||
-        manifestUri.host == '::1';
+        uri.host == '127.0.0.1' ||
+        uri.host == 'localhost' ||
+        uri.host == '::1';
     final debug =
         scheme == 'http' &&
-        (loopback || debugHttpHosts.contains(manifestUri.host.toLowerCase()));
+        (loopback || debugHttpHosts.contains(uri.host.toLowerCase()));
     if (scheme != 'https' && !debug) {
       throw const PocketPackageException(
         'manifest URL must use HTTPS or an allowed debug host',
         code: 'manifest-url',
       );
+    }
+  }
+
+  void _validateManifestUri() {
+    for (final candidate in _candidateManifestUris) {
+      _validateSingleManifestUri(candidate);
     }
   }
 
@@ -390,5 +496,4 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
       );
     }
   }
-
 }
