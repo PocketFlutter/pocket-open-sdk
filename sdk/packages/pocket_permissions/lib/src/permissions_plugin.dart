@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler_platform_interface/permission_handler_platform_interface.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 
+import 'ohos_permission_platform.dart';
+import 'ohos_runtime_stub.dart'
+    if (dart.library.io) 'ohos_runtime_io.dart';
 import 'os_permission_denial.dart';
 
 const String pocketPermissionsPluginId = 'flutter.permission_handler';
@@ -83,7 +86,13 @@ final class PocketSystemPermissions {
   PocketSystemPermissions({
     PermissionHandlerPlatform? platform,
     PocketDeviceInfo? deviceInfo,
-  }) : _platform = platform ?? PermissionHandlerPlatform.instance,
+  }) : _platform =
+           platform ??
+           (isOhosPermissionHost
+               ? OhosPermissionHandlerPlatform(
+                   fallback: PermissionHandlerPlatform.instance,
+                 )
+               : PermissionHandlerPlatform.instance),
        _deviceInfo = deviceInfo ?? const DeviceInfoPlusPocketDeviceInfo();
 
   final PermissionHandlerPlatform _platform;
@@ -125,6 +134,7 @@ final class PocketSystemPermissions {
   String get hostPlatform {
     if (_deviceInfo.isAndroid) return 'android';
     if (_deviceInfo.isIOS) return 'ios';
+    if (isOhosPermissionHost) return 'ohos';
     return defaultTargetPlatform.name;
   }
 

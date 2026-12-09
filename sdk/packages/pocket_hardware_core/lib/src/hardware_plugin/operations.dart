@@ -49,11 +49,22 @@ extension _HardwareCapabilityPluginOps on HardwareCapabilityPlugin {
     });
   }
 
+  bool get _isOhosDefaultHardwarePlatform =>
+      _isOhosUnsupportedNativeHost &&
+      (_platform is _HardwarePlatforms ||
+          _platform is MethodChannelHardwarePlatform);
+
   Future<Map<String, dynamic>> _switchCameraLens(
     Map<String, dynamic> params,
   ) async {
     final lens = params['lens'];
     if (lens != null) _validateLens(lens);
+    if (_isOhosDefaultHardwarePlatform) {
+      throw const PocketCapabilityException(
+        'capability_unavailable',
+        'Camera capability is unavailable on HarmonyOS (ohos)',
+      );
+    }
     if (_stopped) {
       return <String, dynamic>{'stopped': true, 'lens': lens ?? 'back'};
     }
@@ -214,6 +225,14 @@ extension _HardwareCapabilityPluginOps on HardwareCapabilityPlugin {
     required Map<String, dynamic> params,
     bool eventOnly = false,
   }) {
+    if (_isOhosDefaultHardwarePlatform) {
+      return Stream<Object?>.error(
+        PocketCapabilityException(
+          'capability_unavailable',
+          'Hardware stream "$kind" is unavailable on HarmonyOS (ohos)',
+        ),
+      );
+    }
     final streamingPlatform = _platform is HardwareStreamingPlatform
         ? _platform as HardwareStreamingPlatform
         : null;
@@ -369,9 +388,18 @@ extension _HardwareCapabilityPluginOps on HardwareCapabilityPlugin {
     return controller.stream;
   }
 
-  Object _asStreamException(Object error) => error is HardwarePlatformException
-      ? PocketCapabilityException(error.code, error.message)
-      : error;
+  Object _asStreamException(Object error) {
+    if (error is HardwarePlatformException) {
+      return PocketCapabilityException(error.code, error.message);
+    }
+    if (error is MissingPluginException) {
+      return PocketCapabilityException(
+        'capability_unavailable',
+        error.message ?? 'hardware event stream is unavailable on this platform',
+      );
+    }
+    return error;
+  }
 
   Future<void> _stopAllHardwareStreams() async {
     final active = _activeHardwareStreams.values.toList(growable: false);

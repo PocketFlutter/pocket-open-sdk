@@ -332,6 +332,15 @@ final class MethodChannelHardwarePlatform
     if (_defaultPlatform case final platform?) {
       return platform.invoke(method, arguments);
     }
+    if (_isOhosUnsupportedNativeHost) {
+      if (method == 'disposeSession') {
+        return <String, dynamic>{'ok': true, 'disposed': false};
+      }
+      throw HardwarePlatformException(
+        'capability_unavailable',
+        'Hardware capability "$method" is unavailable on HarmonyOS (ohos)',
+      );
+    }
     try {
       final value = await channel.invokeMethod<Object?>(method, arguments);
       if (value is! Map) {
@@ -345,7 +354,7 @@ final class MethodChannelHardwarePlatform
       rethrow;
     } on MissingPluginException catch (error) {
       throw HardwarePlatformException(
-        'hardware_unsupported_platform',
+        'capability_unavailable',
         error.message ?? 'hardware provider is unavailable on this platform',
       );
     } on PlatformException catch (error) {
@@ -356,6 +365,9 @@ final class MethodChannelHardwarePlatform
     }
   }
 }
+
+bool get _isOhosUnsupportedNativeHost =>
+    !kIsWeb && Platform.operatingSystem == 'ohos';
 
 typedef HardwarePermissionHandler =
     Future<Map<String, dynamic>> Function(

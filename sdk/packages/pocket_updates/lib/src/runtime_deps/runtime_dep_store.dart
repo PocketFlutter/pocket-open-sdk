@@ -79,6 +79,82 @@ final class PocketRuntimeDepStore {
       <String, List<PocketInstalledRuntimeDepRecord>>{};
 
   static final RegExp _sha256HexRe = RegExp(r'^[0-9a-f]{64}$');
+  static int _tempCounter = 0;
+
+  Future<void> _ensureRealDirectory(Directory directory) async {
+    final existing = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (existing == FileSystemEntityType.link ||
+        existing == FileSystemEntityType.file) {
+      throw PocketRuntimeDepException(
+        'Runtime dep store directory must not be a symlink or file: ${directory.path}',
+        code: 'unsafe_path',
+      );
+    }
+    if (existing == FileSystemEntityType.notFound) {
+      await directory.create(recursive: true);
+    }
+    final after = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (after != FileSystemEntityType.directory) {
+      throw PocketRuntimeDepException(
+        'Runtime dep store directory is unavailable: ${directory.path}',
+        code: 'unsafe_path',
+      );
+    }
+  }
+
+  Future<void> _writeBytesAtomic(File destination, List<int> bytes) async {
+    await _ensureRealDirectory(rootDir);
+    if (destination.parent.path != rootDir.path) {
+      await _ensureRealDirectory(destination.parent);
+    }
+    final existingType = await FileSystemEntity.type(
+      destination.path,
+      followLinks: false,
+    );
+    if (existingType == FileSystemEntityType.directory) {
+      throw PocketRuntimeDepException(
+        'Runtime dep target path is a directory: ${destination.path}',
+        code: 'unsafe_path',
+      );
+    }
+    if (existingType == FileSystemEntityType.link) {
+      await Link(destination.path).delete();
+    }
+    final tmp = File(
+      '${destination.path}.tmp.${DateTime.now().microsecondsSinceEpoch}-${_tempCounter++}',
+    );
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      try {
+        await tmp.rename(destination.path);
+      } on FileSystemException {
+        final retryType = await FileSystemEntity.type(
+          destination.path,
+          followLinks: false,
+        );
+        if (retryType == FileSystemEntityType.link) {
+          await Link(destination.path).delete();
+        } else if (retryType == FileSystemEntityType.file) {
+          await destination.delete();
+        }
+        await tmp.rename(destination.path);
+      }
+    } catch (_) {
+      if (await FileSystemEntity.type(tmp.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        try {
+          await tmp.delete();
+        } on FileSystemException {}
+      }
+      rethrow;
+    }
+  }
 
   String blobPath(String sha256) {
     final normalized = sha256.trim().toLowerCase();
@@ -102,19 +178,27 @@ final class PocketRuntimeDepStore {
         code: 'blob_sha256',
       );
     }
-    await _blobsDir.create(recursive: true);
+    await _ensureRealDirectory(rootDir);
+    await _ensureRealDirectory(_blobsDir);
     final dest = File(blobPath(expectedSha256));
-    if (await dest.exists() && await dest.length() == bytes.length) return;
-    final tmp = File(
-      '${dest.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(dest.path);
+    if (await FileSystemEntity.type(dest.path, followLinks: false) ==
+            FileSystemEntityType.file &&
+        await dest.length() == bytes.length) {
+      final currentBytes = await dest.readAsBytes();
+      if (crypto.sha256.convert(currentBytes).toString().toLowerCase() ==
+          actualSha) {
+        return;
+      }
+    }
+    await _writeBytesAtomic(dest, bytes);
   }
 
   Future<bool> hasVerifiedBlob(String sha256, {int? expectedSize}) async {
     final file = File(blobPath(sha256));
-    if (!await file.exists()) return false;
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
     if (expectedSize != null && await file.length() != expectedSize) {
       return false;
     }
@@ -155,21 +239,23 @@ final class PocketRuntimeDepStore {
   }
 
   Future<void> saveSignedIndexBytes(Uint8List bytes) async {
-    await rootDir.create(recursive: true);
-    final tmp = File(
-      '${_signedIndexFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(_signedIndexFile.path);
+    await _writeBytesAtomic(_signedIndexFile, bytes);
   }
 
   Future<Uint8List?> readSignedIndexBytes() async {
-    if (!await _signedIndexFile.exists()) return null;
+    if (await FileSystemEntity.type(
+          _signedIndexFile.path,
+          followLinks: false,
+        ) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
     return _signedIndexFile.readAsBytes();
   }
 
   Future<Map<String, List<PocketInstalledRuntimeDepRecord>>> _readState() async {
-    if (!await _stateFile.exists()) {
+    if (await FileSystemEntity.type(_stateFile.path, followLinks: false) !=
+        FileSystemEntityType.file) {
       return <String, List<PocketInstalledRuntimeDepRecord>>{};
     }
     try {
@@ -196,16 +282,11 @@ final class PocketRuntimeDepStore {
   Future<void> _writeState(
     Map<String, List<PocketInstalledRuntimeDepRecord>> state,
   ) async {
-    await rootDir.create(recursive: true);
     final encoded = jsonEncode(<String, Object?>{
       for (final entry in state.entries)
         entry.key: entry.value.map((r) => r.toJson()).toList(growable: false),
     });
-    final tmp = File(
-      '${_stateFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await tmp.writeAsString(encoded, flush: true);
-    await tmp.rename(_stateFile.path);
+    await _writeBytesAtomic(_stateFile, utf8.encode(encoded));
   }
 
   Future<void> recordInstalled(PocketInstalledRuntimeDepRecord record) async {
@@ -235,23 +316,19 @@ final class PocketRuntimeDepStore {
   ) async {
     final map = await _readQuarantine();
     map.putIfAbsent(packageName, () => <String>{}).add(version);
-    await rootDir.create(recursive: true);
-    final tmp = File(
-      '${_quarantineFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await tmp.writeAsString(
-      jsonEncode(<String, Object?>{
-        for (final entry in map.entries)
-          entry.key: entry.value.toList()..sort(),
-        '_lastReason': reason,
-      }),
-      flush: true,
-    );
-    await tmp.rename(_quarantineFile.path);
+    final encoded = jsonEncode(<String, Object?>{
+      for (final entry in map.entries)
+        entry.key: entry.value.toList()..sort(),
+      '_lastReason': reason,
+    });
+    await _writeBytesAtomic(_quarantineFile, utf8.encode(encoded));
   }
 
   Future<Map<String, Set<String>>> _readQuarantine() async {
-    if (!await _quarantineFile.exists()) return <String, Set<String>>{};
+    if (await FileSystemEntity.type(_quarantineFile.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return <String, Set<String>>{};
+    }
     try {
       final decoded = jsonDecode(await _quarantineFile.readAsString());
       if (decoded is! Map) return <String, Set<String>>{};

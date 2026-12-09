@@ -105,9 +105,17 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     }
   }
 
+  static bool _isCrossDeviceError(FileSystemException error) {
+    final code = error.osError?.errorCode;
+    if (code == 18) return true;
+    if (Platform.operatingSystem == 'windows' && code == 17) return true;
+    final msg = (error.osError?.message ?? error.message).toLowerCase();
+    return msg.contains('cross-device') || msg.contains('exdev');
+  }
+
   Future<void> _deleteVersionDirectory(Directory directory) async {
     try {
-      await directory.delete(recursive: true);
+      await PocketPackageStore._deleteUnlinkedIfPresent(directory);
     } catch (_) {}
   }
 
@@ -127,10 +135,10 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
   Future<String?> _readPointerId(String name) async {
     PocketPackageStore._requirePointerName(name);
     final file = _pointer(name);
-    if (!await file.exists()) return null;
-    final id = (await file.readAsString()).trim();
-    if (id.isEmpty) return null;
+    if (!await PocketPackageStore._isRegularFile(file)) return null;
     try {
+      final id = (await file.readAsString()).trim();
+      if (id.isEmpty) return null;
       return _requireSafeToken(id, 'versionPointer');
     } catch (_) {
       return null;
@@ -144,13 +152,45 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     onPreparationProgress,
   }) async {
     final safeId = _requireSafeToken(id, 'versionId');
+    final versionsType = await FileSystemEntity.type(
+      _versions.path,
+      followLinks: false,
+    );
+    if (versionsType != FileSystemEntityType.directory) {
+      throw const PocketPackageException(
+        'staged package is incomplete',
+        code: 'cache-incomplete',
+      );
+    }
     final directory = Directory(path.join(_versions.path, safeId));
+    final dirType = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (dirType != FileSystemEntityType.directory) {
+      throw const PocketPackageException(
+        'staged package is incomplete',
+        code: 'cache-incomplete',
+      );
+    }
+    final canonicalVersions = path.canonicalize(
+      await _versions.resolveSymbolicLinks(),
+    );
+    final canonicalDir = path.canonicalize(
+      await directory.resolveSymbolicLinks(),
+    );
+    if (!path.isWithin(canonicalVersions, canonicalDir)) {
+      throw const PocketPackageException(
+        'staged package directory escaped versions root',
+        code: 'unsafe-path',
+      );
+    }
     final manifestFile = File(path.join(directory.path, 'manifest.json'));
     final entry = File(path.join(directory.path, 'entry.js'));
     final pak = File(path.join(directory.path, 'package.pak'));
-    if (!await manifestFile.exists() ||
-        !await entry.exists() ||
-        !await pak.exists()) {
+    if (!await PocketPackageStore._isRegularFile(manifestFile) ||
+        !await PocketPackageStore._isRegularFile(entry) ||
+        !await PocketPackageStore._isRegularFile(pak)) {
       throw const PocketPackageException(
         'staged package is incomplete',
         code: 'cache-incomplete',
@@ -190,7 +230,14 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
       int expectedSize,
       String expectedSha256,
     ) async {
-      if (!await file.exists() || await file.length() != expectedSize) {
+      if (!await PocketPackageStore._isRegularFile(file)) {
+        return false;
+      }
+      final resolvedFile = path.canonicalize(
+        await file.resolveSymbolicLinks(),
+      );
+      if (!path.isWithin(canonicalDir, resolvedFile) ||
+          await file.length() != expectedSize) {
         return false;
       }
       var lastFileBytes = 0;
@@ -222,6 +269,7 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
       );
     }
     for (final item in signed.payload.assets.entries) {
+      _validateAssetName(item.key);
       final file = File(path.join(directory.path, 'loose-assets', item.key));
       if (!await matchesFile(file, item.value.size, item.value.sha256)) {
         throw PocketPackageException(
@@ -292,15 +340,13 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
         );
       }
       await _verifyPakAnnotations(manifest, temporary);
-      try {
-        await temporary.rename(destination.path);
-      } catch (_) {
-        if (await destination.exists()) await destination.delete();
-        await temporary.rename(destination.path);
-      }
+      await PocketPackageStore._replaceSameDirBlobAtomic(
+        temporary,
+        destination,
+      );
     } catch (_) {
       await sink.close();
-      if (await temporary.exists()) await temporary.delete();
+      await PocketPackageStore._deleteUnlinkedIfPresent(temporary);
       rethrow;
     }
   }
@@ -332,15 +378,10 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
       }
     } catch (_) {
       await sink.close();
-      if (await temporary.exists()) await temporary.delete();
+      await PocketPackageStore._deleteUnlinkedIfPresent(temporary);
       rethrow;
     }
-    try {
-      await temporary.rename(destination.path);
-    } catch (_) {
-      if (await destination.exists()) await destination.delete();
-      await temporary.rename(destination.path);
-    }
+    await PocketPackageStore._replaceSameDirBlobAtomic(temporary, destination);
   }
 
   Future<File> _promoteNativeExtractedFile(
@@ -352,19 +393,26 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         // The native output was streamed through its signed size and hash
-        // checks above and lives on the same filesystem as the blob store.
-        // Rename avoids writing another full copy of large package files.
+        // checks above. Prefer same-filesystem rename first; if OHOS/POSIX
+        // sandbox partitions report EXDEV (e.g. cacheDir -> filesDir), fall
+        // back to atomic copy + unlink.
         return await extracted.rename(target.path);
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
         final concurrentWinner = await validBlob(
           expected,
           cancellation: cancellation,
         );
-        if (concurrentWinner != null) return concurrentWinner;
+        if (concurrentWinner != null) {
+          await PocketPackageStore._deleteUnlinkedIfPresent(extracted);
+          return concurrentWinner;
+        }
+        if (_isCrossDeviceError(error)) {
+          await _copyAtomic(extracted, target);
+          await PocketPackageStore._deleteUnlinkedIfPresent(extracted);
+          return target;
+        }
         if (attempt == 0) {
-          // validBlob removes a corrupt target. Retry once in case a writer
-          // recreated it between validation and rename.
-          if (await target.exists()) await target.delete();
+          await PocketPackageStore._deleteUnlinkedIfPresent(target);
           continue;
         }
         rethrow;
@@ -374,16 +422,19 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
   }
 
   Future<void> _writeAtomic(File destination, List<int> bytes) async {
-    await destination.parent.create(recursive: true);
+    await PocketPackageStore._ensureRealDirectory(destination.parent);
     final temporary = File(
       '${destination.path}.tmp-${DateTime.now().microsecondsSinceEpoch}-${PocketPackageStore._tempCounter++}',
     );
-    await temporary.writeAsBytes(bytes, flush: true);
     try {
-      await temporary.rename(destination.path);
+      await temporary.writeAsBytes(bytes, flush: true);
+      await PocketPackageStore._replaceSameDirBlobAtomic(
+        temporary,
+        destination,
+      );
     } catch (_) {
-      if (await destination.exists()) await destination.delete();
-      await temporary.rename(destination.path);
+      await PocketPackageStore._deleteUnlinkedIfPresent(temporary);
+      rethrow;
     }
   }
 }

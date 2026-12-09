@@ -77,27 +77,72 @@ abstract interface class PocketPlatformUi {
 final class FlutterPocketPlatformUi implements PocketPlatformUi {
   const FlutterPocketPlatformUi();
 
+  static const MethodChannel _ohosPlatformChannel = MethodChannel(
+    pocketPlatformMethodChannelName,
+  );
+
+  static bool get _isOhos => !kIsWeb && Platform.operatingSystem == 'ohos';
+
   @override
-  Future<void> setSystemUi(SystemUiOverlayStyle style) {
+  Future<void> setSystemUi(SystemUiOverlayStyle style) async {
     SystemChrome.setSystemUIOverlayStyle(style);
-    return Future<void>.value();
+    if (!_isOhos) return;
+    try {
+      await _ohosPlatformChannel.invokeMethod<Object?>(
+        'setSystemUiStyle',
+        <String, Object?>{
+          if (style.statusBarColor != null)
+            'statusBarColor': style.statusBarColor!.toARGB32(),
+          if (style.systemNavigationBarColor != null)
+            'systemNavigationBarColor':
+                style.systemNavigationBarColor!.toARGB32(),
+          if (style.systemNavigationBarDividerColor != null)
+            'systemNavigationBarDividerColor':
+                style.systemNavigationBarDividerColor!.toARGB32(),
+          if (style.statusBarBrightness != null)
+            'statusBarBrightness': style.statusBarBrightness!.name,
+          if (style.statusBarIconBrightness != null)
+            'statusBarIconBrightness': style.statusBarIconBrightness!.name,
+          if (style.systemNavigationBarIconBrightness != null)
+            'systemNavigationBarIconBrightness':
+                style.systemNavigationBarIconBrightness!.name,
+        },
+      );
+    } on MissingPluginException {
+      // Headless tests or embedders without native OHOS channel rely on SystemChrome.
+    } on PlatformException {
+      // Preserve SystemChrome fallback if window bar properties cannot be mutated.
+    }
   }
 
   @override
-  Future<void> performHaptic(String type) {
+  Future<void> performHaptic(String type) async {
+    final Future<void> feedback;
     switch (type) {
       case PocketPlatformHaptics.selection:
-        return HapticFeedback.selectionClick();
+        feedback = HapticFeedback.selectionClick();
       case PocketPlatformHaptics.light:
-        return HapticFeedback.lightImpact();
+        feedback = HapticFeedback.lightImpact();
       case PocketPlatformHaptics.medium:
-        return HapticFeedback.mediumImpact();
+        feedback = HapticFeedback.mediumImpact();
       case PocketPlatformHaptics.heavy:
-        return HapticFeedback.heavyImpact();
+        feedback = HapticFeedback.heavyImpact();
       case PocketPlatformHaptics.vibrate:
-        return HapticFeedback.vibrate();
+        feedback = HapticFeedback.vibrate();
       default:
         throw ArgumentError.value(type, 'type', 'unsupported haptic type');
+    }
+    await feedback;
+    if (!_isOhos) return;
+    try {
+      await _ohosPlatformChannel.invokeMethod<Object?>(
+        'performHaptic',
+        <String, Object?>{'type': type},
+      );
+    } on MissingPluginException {
+      // Headless tests without native OHOS vibrator channel degrade cleanly.
+    } on PlatformException {
+      // Ignore missing VIBRATE permission or absent actuator hardware.
     }
   }
 }

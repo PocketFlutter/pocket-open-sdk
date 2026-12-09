@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 import 'package:pocket_flutter/pocket_flutter.dart';
 
@@ -11,6 +12,7 @@ import 'native_registry.dart';
 
 part 'native_bridge_plugin/host_and_system.dart';
 part 'native_bridge_plugin/dispatch_handlers.dart';
+part 'native_bridge_plugin/ohos_platform_view.dart';
 
 /// Modular [PocketPlugin] exposing native views, objects, containers, display
 /// handoff, system APIs, and host-to-guest RPC to PocketJS guests.

@@ -1,6 +1,7 @@
 import 'dart:collection' show LinkedHashMap;
 import 'dart:convert' show utf8;
 import 'dart:ffi' show Pointer, Uint8, Uint8Pointer;
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui show FontFeature;
@@ -8,6 +9,7 @@ import 'dart:ui' as ui show FontFeature;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart';
 
+import 'pocket_ohos_host.dart';
 import 'pocket_recording.dart';
 import 'pocket_runtime.dart';
 
@@ -60,9 +62,48 @@ const List<String> _defaultMonoFallback = <String>[
   'SF Mono',
   'Consolas',
   'Roboto Mono',
+  'HarmonyOS Sans Mono',
   'DejaVu Sans Mono',
   'Courier New',
 ];
+
+const List<String> _ohosProportionalFallback = <String>[
+  'HarmonyOS Sans',
+  'HarmonyOS Sans SC',
+  'HarmonyOS Sans TC',
+  'HarmonyOS Sans Naskh Arabic UI',
+  'HarmonyOS Sans Naskh',
+];
+
+const List<String> _ohosMonoFallback = <String>[
+  'HarmonyOS Sans Mono',
+  'HarmonyOS Sans',
+  'HarmonyOS Sans SC',
+  'HarmonyOS Sans TC',
+  'HarmonyOS Sans Naskh Arabic UI',
+  'HarmonyOS Sans Naskh',
+  'Roboto Mono',
+  'DejaVu Sans Mono',
+  'Courier New',
+];
+
+bool _isOhosFontHost() =>
+    Platform.operatingSystem == 'ohos' || isPocketOhosHost();
+
+List<String> _mergeUniqueFallbacks(
+  List<String> primary,
+  List<String> secondary,
+) {
+  if (primary.isEmpty) return secondary;
+  if (secondary.isEmpty) return primary;
+  final merged = <String>[...primary];
+  for (final family in secondary) {
+    if (!merged.contains(family)) {
+      merged.add(family);
+    }
+  }
+  return merged;
+}
 
 bool pocketIsMonoSlot(int? slot) => slot != null && slot >= 16 && slot <= 18;
 
@@ -110,21 +151,29 @@ TextStyle pocketTextStyleForSlot({
   double letterSpacing = 0.0,
 }) {
   final isMono = pocketIsMonoSlot(slot);
+  final isOhos = _isOhosFontHost();
   final mergedFallback = debugPocketHostFontFallback.isEmpty
       ? fontFamilyFallback
       : <String>[...fontFamilyFallback, ...debugPocketHostFontFallback];
   final List<String>? effectiveFallback;
   if (isMono) {
+    final baseMono = isOhos ? _ohosMonoFallback : _defaultMonoFallback;
     effectiveFallback = mergedFallback.isEmpty
-        ? _defaultMonoFallback
-        : <String>[..._defaultMonoFallback, ...mergedFallback];
+        ? baseMono
+        : _mergeUniqueFallbacks(baseMono, mergedFallback);
+  } else if (isOhos) {
+    effectiveFallback = mergedFallback.isEmpty
+        ? _ohosProportionalFallback
+        : _mergeUniqueFallbacks(mergedFallback, _ohosProportionalFallback);
   } else {
     effectiveFallback = mergedFallback.isEmpty ? null : mergedFallback;
   }
   return TextStyle(
     color: color,
     fontSize: fontSize,
-    fontFamily: isMono ? 'monospace' : debugPocketHostFontFamily,
+    fontFamily: isMono
+        ? (isOhos ? 'HarmonyOS Sans Mono' : 'monospace')
+        : (debugPocketHostFontFamily ?? (isOhos ? 'HarmonyOS Sans' : null)),
     fontFamilyFallback: effectiveFallback,
     fontWeight: pocketFontWeightForSlot(slot),
     height: height,
@@ -240,7 +289,8 @@ final class PocketHostFontMetrics {
   static PocketHostFontMetrics forFallback([
     List<String> fontFamilyFallback = const <String>[],
   ]) {
-    final key = fontFamilyFallback.join('\u0000');
+    final hostTag = _isOhosFontHost() ? kPocketOhosOperatingSystem : 'default';
+    final key = '$hostTag\u0000${fontFamilyFallback.join('\u0000')}';
     final existing = _cache.remove(key);
     if (existing != null) {
       _cache[key] = existing;

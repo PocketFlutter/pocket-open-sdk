@@ -525,6 +525,16 @@ class _PocketViewState extends State<PocketView>
 
   String? _reportedReservedRegionsKey;
 
+  Animation<double>? _observedRouteAnimation;
+
+  Animation<double>? _observedRouteSecondaryAnimation;
+
+  late final AnimationStatusListener _routePrimaryStatusListener =
+      _onPrimaryRouteAnimationStatusChanged;
+
+  late final AnimationStatusListener _routeSecondaryStatusListener =
+      _onSecondaryRouteAnimationStatusChanged;
+
   bool _accessibilityPreferencesReportScheduled = false;
 
   String? _reportedAccessibilityPreferencesKey;
@@ -704,7 +714,7 @@ class _PocketViewState extends State<PocketView>
     // current ModalRoute as well so route coverage changes wake a sleeping
     // guest when its view becomes visible again.
     MediaQuery.maybeOf(context);
-    ModalRoute.of(context);
+    _observeRouteTransitions(ModalRoute.of(context));
     _syncRenderDevicePixelRatio();
     _wakeTicker();
     _scheduleStartIfReady();
@@ -814,6 +824,7 @@ class _PocketViewState extends State<PocketView>
       SchedulerBinding.instance.removeTimingsCallback(_onFrameTimings);
       _frameTimingListenerAttached = false;
     }
+    _detachRouteTransitions();
     unawaited(_stopDisplayGeometry());
     _cancelScheduledWake();
     _idleStartedAt = null;

@@ -192,6 +192,47 @@ final class FileDiagnosticsStorage implements SynchronousDiagnosticsStorage {
     return true;
   }
 
+  static bool _isCrossDeviceError(FileSystemException error) {
+    final code = error.osError?.errorCode;
+    if (code == 18) return true;
+    if (Platform.operatingSystem == 'windows' && code == 17) return true;
+    final msg = (error.osError?.message ?? error.message).toLowerCase();
+    return msg.contains('cross-device') || msg.contains('exdev');
+  }
+
+  void _replaceRegularFileSync(File source, String targetPath) {
+    _assertRegularOrMissing(targetPath);
+    try {
+      source.renameSync(targetPath);
+      return;
+    } on FileSystemException catch (error) {
+      final targetExists = _assertRegularOrMissing(targetPath);
+      if (_isCrossDeviceError(error)) {
+        File(targetPath).writeAsBytesSync(source.readAsBytesSync(), flush: true);
+        source.deleteSync();
+        return;
+      }
+      if (targetExists) {
+        File(targetPath).deleteSync();
+        try {
+          source.renameSync(targetPath);
+          return;
+        } on FileSystemException catch (retryError) {
+          if (_isCrossDeviceError(retryError)) {
+            File(targetPath).writeAsBytesSync(
+              source.readAsBytesSync(),
+              flush: true,
+            );
+            source.deleteSync();
+            return;
+          }
+          rethrow;
+        }
+      }
+      rethrow;
+    }
+  }
+
   void _atomicWriteFile(String targetPath, String content) {
     _assertRegularOrMissing(targetPath);
     final tempName =
@@ -208,17 +249,22 @@ final class FileDiagnosticsStorage implements SynchronousDiagnosticsStorage {
         raf?.closeSync();
       } catch (_) {}
       try {
-        if (tempFile.existsSync()) tempFile.deleteSync();
+        if (FileSystemEntity.typeSync(tempPath, followLinks: false) ==
+            FileSystemEntityType.file) {
+          tempFile.deleteSync();
+        }
       } catch (_) {}
       rethrow;
     }
     raf.closeSync();
     try {
-      _assertRegularOrMissing(targetPath);
-      tempFile.renameSync(targetPath);
+      _replaceRegularFileSync(tempFile, targetPath);
     } catch (error) {
       try {
-        if (tempFile.existsSync()) tempFile.deleteSync();
+        if (FileSystemEntity.typeSync(tempPath, followLinks: false) ==
+            FileSystemEntityType.file) {
+          tempFile.deleteSync();
+        }
       } catch (_) {}
       rethrow;
     }
@@ -228,6 +274,10 @@ final class FileDiagnosticsStorage implements SynchronousDiagnosticsStorage {
     try {
       final dir = Directory(dirPath);
       for (final entity in dir.listSync(followLinks: false)) {
+        if (FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
         final name = entity.uri.pathSegments.isEmpty
             ? ''
             : entity.uri.pathSegments.last;
@@ -325,13 +375,16 @@ final class FileDiagnosticsStorage implements SynchronousDiagnosticsStorage {
     for (var i = maxRotatedFiles - 1; i >= 1; i -= 1) {
       final src = _rotatedPath(i);
       final dst = _rotatedPath(i + 1);
+      _assertRegularOrMissing(dst);
       if (_assertRegularOrMissing(src)) {
-        File(src).renameSync(dst);
+        _replaceRegularFileSync(File(src), dst);
       }
     }
 
+    final rotatedOne = _rotatedPath(1);
+    _assertRegularOrMissing(rotatedOne);
     if (_assertRegularOrMissing(activePath)) {
-      File(activePath).renameSync(_rotatedPath(1));
+      _replaceRegularFileSync(File(activePath), rotatedOne);
     }
   }
 

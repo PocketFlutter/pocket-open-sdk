@@ -40,10 +40,13 @@ const String _kFreeSymbol = 'pocket_native_bridge_direct_free';
 const String _kInvokeSymbol = 'pocket_native_bridge_direct_invoke';
 const String _kSetEventCallbackSymbol =
     'pocket_native_bridge_direct_set_event_callback';
-const String _kAndroidLibraryName = 'libpocket_native_bridge_direct.so';
+const String _kSharedLibraryName = 'libpocket_native_bridge_direct.so';
 
-/// Probes the current process (iOS/macOS) or Android JNI library for the direct
-/// 5-symbol C ABI, returning `null` when unavailable.
+/// Whether the current IO runtime is HarmonyOS (`ohos`).
+bool get isOhosOperatingSystem => Platform.operatingSystem == 'ohos';
+
+/// Probes the current process (iOS/macOS) or Android/OHOS shared library for
+/// the direct 5-symbol C ABI, returning `null` when unavailable.
 PocketNativeDirectBindings? tryCreatePlatformDirectBindings() {
   DynamicLibrary? lib;
   if (Platform.isIOS || Platform.isMacOS) {
@@ -54,7 +57,13 @@ PocketNativeDirectBindings? tryCreatePlatformDirectBindings() {
     lib = processLib;
   } else if (Platform.isAndroid) {
     try {
-      lib = DynamicLibrary.open(_kAndroidLibraryName);
+      lib = DynamicLibrary.open(_kSharedLibraryName);
+    } on ArgumentError {
+      return null;
+    }
+  } else if (Platform.operatingSystem == 'ohos') {
+    try {
+      lib = DynamicLibrary.open(_kSharedLibraryName);
     } on ArgumentError {
       return null;
     }

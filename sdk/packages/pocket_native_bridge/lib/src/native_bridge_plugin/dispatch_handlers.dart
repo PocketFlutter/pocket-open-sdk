@@ -11,10 +11,13 @@ extension _PocketNativeBridgeDispatch on PocketNativeBridgePlugin {
     final containers = _registry.containerDescriptors
         .map((d) => d.toJson())
         .toList(growable: false);
+    final hostPlatformName = isPocketOhosHost
+        ? 'ohos'
+        : defaultTargetPlatform.name;
     return <String, dynamic>{
       'pluginId': pocketNativeBridgePluginId,
-      'platform': defaultTargetPlatform.name,
-      'os': defaultTargetPlatform.name,
+      'platform': hostPlatformName,
+      'os': hostPlatformName,
       'transportMode': _transportMode.name,
       'activeTransport': usesDirectTransport ? 'direct_ffi' : 'method_channel',
       'modules': List<String>.unmodifiable(_moduleIds),

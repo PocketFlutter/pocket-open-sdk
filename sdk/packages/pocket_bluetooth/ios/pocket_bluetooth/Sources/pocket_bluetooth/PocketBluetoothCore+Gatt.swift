@@ -13,12 +13,19 @@ extension PocketBluetoothCore {
       return
     }
     let services = peripheral.services ?? []
+    let maxWithResp = peripheral.maximumWriteValueLength(for: .withResponse)
+    let maxWithoutResp = peripheral.maximumWriteValueLength(for: .withoutResponse)
+    let mtu = max(maxWithResp, maxWithoutResp) + 3
     if services.isEmpty {
       finishConnection(id: id, value: [
         "ok": true,
         "realBle": true,
         "device": id,
         "state": "connected",
+        "mtu": mtu,
+        "maxWriteLength": maxWithoutResp,
+        "maxWriteWithResponseLength": maxWithResp,
+        "maxWriteWithoutResponseLength": maxWithoutResp,
         "services": [],
         "serviceUuids": [],
       ])
@@ -65,11 +72,18 @@ extension PocketBluetoothCore {
         "characteristics": characteristics,
       ]
     }
+    let maxWithResp = peripheral.maximumWriteValueLength(for: .withResponse)
+    let maxWithoutResp = peripheral.maximumWriteValueLength(for: .withoutResponse)
+    let mtu = max(maxWithResp, maxWithoutResp) + 3
     finishConnection(id: id, value: [
       "ok": true,
       "realBle": true,
       "device": id,
       "state": "connected",
+      "mtu": mtu,
+      "maxWriteLength": maxWithoutResp,
+      "maxWriteWithResponseLength": maxWithResp,
+      "maxWriteWithoutResponseLength": maxWithoutResp,
       "services": serviceValues,
       "serviceUuids": services.map { $0.uuid.uuidString },
     ])

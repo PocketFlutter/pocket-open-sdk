@@ -179,7 +179,7 @@ final class MethodChannelPocketNativeSystemTransport
     const <String, dynamic>{},
     <String, dynamic>{
       'available': false,
-      'platform': defaultTargetPlatform.name,
+      'platform': isPocketOhosHost ? 'ohos' : defaultTargetPlatform.name,
       'reason': 'native_channel_unavailable',
     },
   );
@@ -268,7 +268,7 @@ final class DirectPocketNativeSystemTransport
     const <String, dynamic>{},
     <String, dynamic>{
       'available': false,
-      'platform': defaultTargetPlatform.name,
+      'platform': isPocketOhosHost ? 'ohos' : defaultTargetPlatform.name,
       'reason': 'direct_transport_unavailable',
     },
   );

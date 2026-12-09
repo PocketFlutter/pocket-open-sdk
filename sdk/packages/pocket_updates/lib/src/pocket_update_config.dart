@@ -1,11 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:path_provider/path_provider.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 
+import 'ohos_sandbox_io.dart';
 import 'pocket_package.dart';
 import 'pocket_trust.dart';
 import 'pocket_update.dart';
@@ -287,9 +286,9 @@ Future<PocketUpdateCoordinator?> createPocketUpdateCoordinatorFromSpec({
     manifest,
     requireBuild: true,
   );
-  final directory = await getApplicationSupportDirectory();
-  final packageRoot = Directory(
-    '${directory.path}/pocket-packages/$appId/${updateConfig.namespace}',
+  final packageRoot = await resolvePocketUpdatePackageRoot(
+    appId: appId,
+    namespace: updateConfig.namespace,
   );
   final trustStore = updateConfig.trustPolicyConfigured
       ? PocketTrustStore(

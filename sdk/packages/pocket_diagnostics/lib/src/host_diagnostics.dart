@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show PlatformDispatcher;
-import 'package:path_provider/path_provider.dart';
 import 'package:pocket_sdk/pocket_sdk.dart';
 
 import 'collector.dart';
 import 'file_storage.dart';
 import 'flutter_adapter.dart';
+import 'ohos_sandbox_io.dart';
 import 'types.dart';
 
 /// Host-owned diagnostics collector and durable JSONL journal adapter.
@@ -88,11 +88,7 @@ final class PocketHostDiagnostics implements PocketDiagnosticsSink {
       return _explicitCollector;
     }
 
-    final dir =
-        _explicitDirectory ??
-        Directory(
-          '${(await getApplicationSupportDirectory()).path}/pocket-diagnostics',
-        );
+    final dir = _explicitDirectory ?? await resolvePocketDiagnosticsDirectory();
     final storage = FileDiagnosticsStorage(
       directory: dir,
       maxFileBytes: maxFileBytes,

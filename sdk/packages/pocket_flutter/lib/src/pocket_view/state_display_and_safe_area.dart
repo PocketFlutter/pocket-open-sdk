@@ -1,6 +1,65 @@
 part of '../pocket_view.dart';
 
 extension _PocketViewStateDisplayAndSafeArea on _PocketViewState {
+  Animation<double>? _syncRouteAnimationListener(
+    Animation<double>? current,
+    Animation<double>? next,
+    AnimationStatusListener listener,
+  ) {
+    if (identical(current, next)) return current;
+    current?.removeStatusListener(listener);
+    next?.addStatusListener(listener);
+    return next;
+  }
+
+  void _observeRouteTransitions(ModalRoute<dynamic>? route) {
+    _observedRouteAnimation = _syncRouteAnimationListener(
+      _observedRouteAnimation,
+      route?.animation,
+      _routePrimaryStatusListener,
+    );
+    _observedRouteSecondaryAnimation = _syncRouteAnimationListener(
+      _observedRouteSecondaryAnimation,
+      route?.secondaryAnimation,
+      _routeSecondaryStatusListener,
+    );
+  }
+
+  void _detachRouteTransitions() {
+    _observedRouteAnimation = _syncRouteAnimationListener(
+      _observedRouteAnimation,
+      null,
+      _routePrimaryStatusListener,
+    );
+    _observedRouteSecondaryAnimation = _syncRouteAnimationListener(
+      _observedRouteSecondaryAnimation,
+      null,
+      _routeSecondaryStatusListener,
+    );
+  }
+
+  void _onPrimaryRouteAnimationStatusChanged(AnimationStatus status) {
+    if (!mounted || _isDisposed) return;
+    if (status == AnimationStatus.completed) {
+      _scheduleSafeAreaReport();
+    }
+  }
+
+  void _onSecondaryRouteAnimationStatusChanged(AnimationStatus status) {
+    if (!mounted || _isDisposed) return;
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      _scheduleSafeAreaReport();
+    }
+  }
+
+  bool _isRouteTransitionAnimating() {
+    bool isActive(AnimationStatus? status) =>
+        status == AnimationStatus.forward || status == AnimationStatus.reverse;
+    return isActive(_observedRouteAnimation?.status) ||
+        isActive(_observedRouteSecondaryAnimation?.status);
+  }
+
   void _scheduleSafeAreaReport() {
     if (_safeAreaReportScheduled || !mounted) return;
     _safeAreaReportScheduled = true;
@@ -146,35 +205,52 @@ extension _PocketViewStateDisplayAndSafeArea on _PocketViewState {
     final scaleX = canvasSize.width / _frame.width;
     final scaleY = canvasSize.height / _frame.height;
 
-    double overlapBefore(double boundary, double start, double length) {
-      if (!boundary.isFinite || !start.isFinite || !length.isFinite) {
+    double maxOverlapFor(double edgePadding) =>
+        edgePadding.isFinite ? math.max(0.0, edgePadding) : 0.0;
+
+    double clampedOverlap(
+      double rawOverlap,
+      double length,
+      double maxOverlap,
+    ) {
+      if (!rawOverlap.isFinite ||
+          !length.isFinite ||
+          length <= 0 ||
+          maxOverlap <= 0) {
         return 0;
       }
-      return (boundary - start).clamp(0.0, length).toDouble();
-    }
-
-    double overlapAfter(double boundary, double end, double length) {
-      if (!boundary.isFinite || !end.isFinite || !length.isFinite) return 0;
-      return (end - boundary).clamp(0.0, length).toDouble();
+      return rawOverlap.clamp(0.0, math.min(length, maxOverlap)).toDouble();
     }
 
     return EdgeInsets.only(
-      top: overlapBefore(viewPadding.top, rect.top, rect.height) / scaleY,
+      top:
+          clampedOverlap(
+            viewPadding.top - rect.top,
+            rect.height,
+            maxOverlapFor(viewPadding.top),
+          ) /
+          scaleY,
       right:
-          overlapAfter(
-            viewSize.width - viewPadding.right,
-            rect.right,
+          clampedOverlap(
+            rect.right - (viewSize.width - viewPadding.right),
             rect.width,
+            maxOverlapFor(viewPadding.right),
           ) /
           scaleX,
       bottom:
-          overlapAfter(
-            viewSize.height - viewPadding.bottom,
-            rect.bottom,
+          clampedOverlap(
+            rect.bottom - (viewSize.height - viewPadding.bottom),
             rect.height,
+            maxOverlapFor(viewPadding.bottom),
           ) /
           scaleY,
-      left: overlapBefore(viewPadding.left, rect.left, rect.width) / scaleX,
+      left:
+          clampedOverlap(
+            viewPadding.left - rect.left,
+            rect.width,
+            maxOverlapFor(viewPadding.left),
+          ) /
+          scaleX,
     );
   }
 
@@ -567,6 +643,7 @@ extension _PocketViewStateDisplayAndSafeArea on _PocketViewState {
   bool _reportSafeArea() {
     final runtime = _runtime;
     if (runtime == null || _loading || !mounted) return false;
+    if (_isRouteTransitionAnimating()) return false;
     final hostContext = _hostKey.currentContext;
     if (hostContext == null) return false;
     final renderObject = hostContext.findRenderObject();

@@ -76,7 +76,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     await initialize();
     final id = _versionId(signed.payload);
     final directory = Directory(path.join(_versions.path, id));
-    if (await directory.exists()) {
+    final existingDirType = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (existingDirType != FileSystemEntityType.notFound) {
       try {
         final loaded = await _loadVersion(
           id,
@@ -88,11 +92,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
         }
       } on Object {
         try {
-          await directory.delete(recursive: true);
+          await PocketPackageStore._deleteUnlinkedIfPresent(directory);
         } catch (_) {}
       }
     }
-    await directory.create(recursive: true);
+    await PocketPackageStore._ensureRealDirectory(directory);
     try {
       final packageBytes =
           signed.payload.entry.size +
@@ -182,7 +186,7 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
       );
     } on Object {
       try {
-        await directory.delete(recursive: true);
+        await PocketPackageStore._deleteUnlinkedIfPresent(directory);
       } catch (_) {}
       rethrow;
     }
@@ -390,8 +394,7 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     }
 
     if (previousId == safeFailedId) {
-      final prevFile = _pointer('previous');
-      if (await prevFile.exists()) await prevFile.delete();
+      await PocketPackageStore._deleteUnlinkedIfPresent(_pointer('previous'));
     }
     PocketPackage? fallbackPackage;
     if (fallbackId != null) {
@@ -424,17 +427,14 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
 
     final activeFile = _pointer('active');
     if (fallbackPackage == null) {
-      if (await activeFile.exists()) await activeFile.delete();
-      final lgFile = _pointer('lastGood');
-      if (await lgFile.exists()) await lgFile.delete();
+      await PocketPackageStore._deleteUnlinkedIfPresent(activeFile);
+      await PocketPackageStore._deleteUnlinkedIfPresent(_pointer('lastGood'));
     }
 
     final failedDir = Directory(path.join(_versions.path, safeFailedId));
-    if (await failedDir.exists()) {
-      try {
-        await failedDir.delete(recursive: true);
-      } catch (_) {}
-    }
+    try {
+      await PocketPackageStore._deleteUnlinkedIfPresent(failedDir);
+    } catch (_) {}
 
     return fallbackPackage;
   }
@@ -442,8 +442,7 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
   Future<void> _clearActivationUnlocked() async {
     await initialize();
     for (final name in <String>['active', 'previous', 'lastGood']) {
-      final pointer = _pointer(name);
-      if (await pointer.exists()) await pointer.delete();
+      await PocketPackageStore._deleteUnlinkedIfPresent(_pointer(name));
     }
   }
 

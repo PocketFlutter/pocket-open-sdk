@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 import 'package:pocket_flutter/pocket_flutter.dart';
 
+import 'direct_transport.dart';
 import 'hybrid_router.dart';
+import 'native_bridge_plugin.dart';
 import 'native_registry.dart';
 
 part 'vr_showcase_views/vr_glasses_stage_view.dart';
@@ -115,6 +117,14 @@ class _RoutePickerView extends StatelessWidget {
         viewType: 'dev.pocketjs.native_bridge/airplay_picker',
         creationParams: Map<String, dynamic>.from(slot.props),
         creationParamsCodec: const StandardMessageCodec(),
+      );
+    }
+    if ((slot.props['useNativeOhosPicker'] == true ||
+            slot.props['useNativeOhosView'] == true) &&
+        isPocketOhosHost) {
+      return PocketOhosViewSlot(
+        slot: slot,
+        nativeViewType: 'dev.pocketjs.native_bridge/route_picker',
       );
     }
     final rawTargets = slot.props['targets'];

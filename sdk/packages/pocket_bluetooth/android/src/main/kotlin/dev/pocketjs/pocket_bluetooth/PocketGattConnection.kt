@@ -81,6 +81,11 @@ internal class PocketGattConnection(
     private var disconnecting = false
     private var closeReason: Pair<String, String>? = null
 
+    @Volatile
+    var negotiatedMtu: Int = 23
+
+    fun maxWriteLength(): Int = resolveBleMaxWriteLength(negotiatedMtu)
+
     fun ownerMatches(sessionId: String): Boolean = ownerSessionId == sessionId
 
     fun ownsGatt(candidate: BluetoothGatt): Boolean = gatt === candidate
@@ -607,3 +612,5 @@ internal fun PocketGattConnection.OperationResult.disconnectCause(): Pair<String
     is PocketGattConnection.OperationResult.Success ->
         "hardware_bluetooth_disconnected" to "Bluetooth connection was released"
 }
+
+internal fun resolveBleMaxWriteLength(mtu: Int): Int = (mtu - 3).coerceAtLeast(20)

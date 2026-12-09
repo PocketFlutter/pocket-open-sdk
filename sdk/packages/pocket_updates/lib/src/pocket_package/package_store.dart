@@ -70,9 +70,83 @@ final class PocketPackageStore {
   File _pointer(String name) =>
       File(path.join(_stateRoot.path, _requirePointerName(name)));
 
+  static Future<void> _ensureRealDirectory(Directory directory) async {
+    final existing = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (existing == FileSystemEntityType.link ||
+        existing == FileSystemEntityType.file) {
+      throw PocketPackageException(
+        'package store directory must be a real directory: ${directory.path}',
+        code: 'unsafe-path',
+      );
+    }
+    if (existing == FileSystemEntityType.notFound) {
+      await directory.create(recursive: true);
+    }
+    final verified = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (verified != FileSystemEntityType.directory) {
+      throw PocketPackageException(
+        'package store directory must be a real directory: ${directory.path}',
+        code: 'unsafe-path',
+      );
+    }
+  }
+
+  static Future<bool> _isRegularFile(File file) async =>
+      await FileSystemEntity.type(file.path, followLinks: false) ==
+      FileSystemEntityType.file;
+
+  static Future<void> _deleteUnlinkedIfPresent(FileSystemEntity entity) async {
+    final type = await FileSystemEntity.type(entity.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type == FileSystemEntityType.link) {
+      await Link(entity.path).delete();
+      return;
+    }
+    if (type == FileSystemEntityType.file) {
+      await File(entity.path).delete();
+      return;
+    }
+    if (type == FileSystemEntityType.directory) {
+      await Directory(entity.path).delete(recursive: true);
+    }
+  }
+
+  static Future<File> _replaceSameDirBlobAtomic(File source, File target) async {
+    final targetType = await FileSystemEntity.type(
+      target.path,
+      followLinks: false,
+    );
+    if (targetType == FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'target path is unexpectedly a directory',
+        target.path,
+      );
+    }
+    if (targetType == FileSystemEntityType.link) {
+      await Link(target.path).delete();
+    }
+    try {
+      return await source.rename(target.path);
+    } on FileSystemException {
+      await _deleteUnlinkedIfPresent(target);
+      return source.rename(target.path);
+    }
+  }
+
   Future<void> initialize() async {
-    await _blobs.create(recursive: true);
-    await _versions.create(recursive: true);
+    await _ensureRealDirectory(rootDirectory);
+    if (appId != null) {
+      await _ensureRealDirectory(Directory(path.join(rootDirectory.path, 'apps')));
+      await _ensureRealDirectory(_stateRoot);
+    }
+    await _ensureRealDirectory(_blobs);
+    await _ensureRealDirectory(_versions);
   }
 
   Future<File?> validBlob(
@@ -81,7 +155,19 @@ final class PocketPackageStore {
   }) async {
     await initialize();
     final candidate = File(path.join(_blobs.path, file.sha256));
-    if (!await candidate.exists()) return null;
+    final candidateType = await FileSystemEntity.type(
+      candidate.path,
+      followLinks: false,
+    );
+    if (candidateType == FileSystemEntityType.notFound) return null;
+    if (candidateType != FileSystemEntityType.file) {
+      try {
+        if (candidateType == FileSystemEntityType.link) {
+          await Link(candidate.path).delete();
+        }
+      } on FileSystemException {}
+      return null;
+    }
     try {
       if (await candidate.length() != file.size ||
           await _fileHash(candidate, cancellation) != file.sha256) {
@@ -145,15 +231,10 @@ final class PocketPackageStore {
         );
       }
       final target = File(path.join(_blobs.path, file.sha256));
-      try {
-        return await temporary.rename(target.path);
-      } catch (_) {
-        if (await target.exists()) await target.delete();
-        return await temporary.rename(target.path);
-      }
+      return await _replaceSameDirBlobAtomic(temporary, target);
     } catch (_) {
       await sink.close();
-      if (await temporary.exists()) await temporary.delete();
+      await _deleteUnlinkedIfPresent(temporary);
       rethrow;
     }
   }
@@ -165,7 +246,19 @@ final class PocketPackageStore {
   Future<int> partialBlobLength(PocketManifestFile file) async {
     await initialize();
     final partial = _partialBlobFile(file.sha256);
-    if (!await partial.exists()) return 0;
+    final partialType = await FileSystemEntity.type(
+      partial.path,
+      followLinks: false,
+    );
+    if (partialType == FileSystemEntityType.notFound) return 0;
+    if (partialType != FileSystemEntityType.file) {
+      try {
+        if (partialType == FileSystemEntityType.link) {
+          await Link(partial.path).delete();
+        }
+      } on FileSystemException {}
+      return 0;
+    }
     try {
       final length = await partial.length();
       if (length <= 0 || length >= file.size) {
@@ -200,12 +293,24 @@ final class PocketPackageStore {
       );
     }
     final partial = _partialBlobFile(file.sha256);
+    final partialType = await FileSystemEntity.type(
+      partial.path,
+      followLinks: false,
+    );
+    if (partialType == FileSystemEntityType.directory) {
+      throw PocketPackageException(
+        'partial blob path is unexpectedly a directory: ${partial.path}',
+        code: 'unsafe-path',
+      );
+    }
     var effectiveOffset = 0;
     final digests = <crypto.Digest>[];
     final converter = crypto.sha256.startChunkedConversion(
       ChunkedConversionSink<crypto.Digest>.withCallback(digests.addAll),
     );
-    if (resumeOffset > 0 && await partial.exists()) {
+    if (partialType == FileSystemEntityType.link) {
+      await Link(partial.path).delete();
+    } else if (resumeOffset > 0 && partialType == FileSystemEntityType.file) {
       final actualPartial = await partial.length();
       if (actualPartial == resumeOffset && actualPartial < file.size) {
         effectiveOffset = actualPartial;
@@ -216,7 +321,7 @@ final class PocketPackageStore {
       } else {
         await partial.delete();
       }
-    } else if (await partial.exists()) {
+    } else if (partialType == FileSystemEntityType.file) {
       await partial.delete();
     }
 
@@ -247,19 +352,14 @@ final class PocketPackageStore {
       await sink.close();
       sinkClosed = true;
       if (received != file.size || digests.single.toString() != file.sha256) {
-        if (await partial.exists()) await partial.delete();
+        await _deleteUnlinkedIfPresent(partial);
         throw const PocketPackageException(
           'download hash or size mismatch',
           code: 'download-hash',
         );
       }
       final target = File(path.join(_blobs.path, file.sha256));
-      try {
-        return await partial.rename(target.path);
-      } catch (_) {
-        if (await target.exists()) await target.delete();
-        return await partial.rename(target.path);
-      }
+      return await _replaceSameDirBlobAtomic(partial, target);
     } on Object catch (error) {
       if (!sinkClosed) {
         await sink.flush().catchError((Object _) {});
@@ -267,7 +367,7 @@ final class PocketPackageStore {
       }
       if (error is PocketPackageException &&
           (error.code == 'download-size' || error.code == 'download-hash')) {
-        if (await partial.exists()) await partial.delete();
+        await _deleteUnlinkedIfPresent(partial);
       }
       rethrow;
     }
@@ -447,7 +547,7 @@ final class PocketPackageStore {
         final extracted = extractedFiles[file.sha256];
         if (nativeExtractor != null) {
           if (extracted == null ||
-              !await extracted.exists() ||
+              !await _isRegularFile(extracted) ||
               await extracted.length() != file.size) {
             throw PocketPackageException(
               'bundle is missing or has corrupted blob ${file.sha256}',
@@ -515,10 +615,12 @@ final class PocketPackageStore {
       return blobs;
     } finally {
       if (!sinkClosed) await sink.close();
-      if (await archiveFile.exists()) await archiveFile.delete();
-      if (await extractionDirectory.exists()) {
-        await extractionDirectory.delete(recursive: true);
-      }
+      try {
+        await _deleteUnlinkedIfPresent(archiveFile);
+      } on FileSystemException {}
+      try {
+        await _deleteUnlinkedIfPresent(extractionDirectory);
+      } on FileSystemException {}
     }
   }
 
@@ -537,6 +639,9 @@ final class PocketPackageStore {
         code: 'bundle-content',
       );
     }
+    final canonicalDest = path.canonicalize(
+      await extractionDirectory.resolveSymbolicLinks(),
+    );
 
     final aliases = <String, String>{};
     void addAlias(String name, String sha256) {
@@ -579,10 +684,31 @@ final class PocketPackageStore {
       final normalized = relative.replaceAll(path.separator, '/');
       _validateAssetName(normalized);
       final type = await FileSystemEntity.type(entity.path, followLinks: false);
-      if (type == FileSystemEntityType.directory) continue;
+      if (type == FileSystemEntityType.directory) {
+        final resolvedDir = path.canonicalize(
+          await Directory(entity.path).resolveSymbolicLinks(),
+        );
+        if (!path.isWithin(canonicalDest, resolvedDir)) {
+          throw const PocketPackageException(
+            'native bundle extractor returned a directory outside destination',
+            code: 'bundle-content',
+          );
+        }
+        continue;
+      }
       if (type != FileSystemEntityType.file) {
         throw PocketPackageException(
           'native bundle extractor returned an unsupported entry $normalized',
+          code: 'bundle-content',
+        );
+      }
+      final file = File(entity.path);
+      final resolvedFile = path.canonicalize(
+        await file.resolveSymbolicLinks(),
+      );
+      if (!path.isWithin(canonicalDest, resolvedFile)) {
+        throw const PocketPackageException(
+          'native bundle extractor returned a file outside destination',
           code: 'bundle-content',
         );
       }
@@ -593,7 +719,6 @@ final class PocketPackageStore {
           code: 'bundle-content',
         );
       }
-      final file = File(entity.path);
       final size = await file.length();
       totalBytes += size;
       if (totalBytes > maxTotalBytes) {
@@ -660,7 +785,7 @@ final class PocketPackageStore {
       url: 'blobs/${payload.entry.sha256}',
     );
     if (await validBlob(entryDescriptor, cancellation: token) == null &&
-        await package.entryFile.exists()) {
+        await _isRegularFile(package.entryFile)) {
       await ensureStreamedBlob(
         payload.entry.sha256,
         payload.entry.size,
@@ -680,7 +805,7 @@ final class PocketPackageStore {
         missingPakParts.add(part);
       }
     }
-    if (missingPakParts.isNotEmpty && await package.pakFile.exists()) {
+    if (missingPakParts.isNotEmpty && await _isRegularFile(package.pakFile)) {
       final pakLength = await package.pakFile.length();
       if (pakLength == payload.pak.size) {
         for (final part in missingPakParts) {
@@ -713,7 +838,7 @@ final class PocketPackageStore {
       final assetFile = File(
         path.join(package.directory.path, 'loose-assets', item.key),
       );
-      if (await assetFile.exists()) {
+      if (await _isRegularFile(assetFile)) {
         await ensureStreamedBlob(
           item.value.sha256,
           item.value.size,

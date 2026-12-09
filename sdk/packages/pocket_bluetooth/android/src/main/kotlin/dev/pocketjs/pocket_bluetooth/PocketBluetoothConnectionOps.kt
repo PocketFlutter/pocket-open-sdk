@@ -82,11 +82,16 @@ internal fun PocketBluetoothPlugin.connectBleDevice(
             result.success(error("hardware_owner_mismatch", "Bluetooth device is owned by another session"))
         } else {
             val inventory = current.serviceInventory()
+            val maxWrite = current.maxWriteLength()
             result.success(
                 ok(
                     "realBle" to true,
                     "device" to deviceId,
                     "state" to "connected",
+                    "mtu" to current.negotiatedMtu,
+                    "maxWriteLength" to maxWrite,
+                    "maxWriteWithResponseLength" to maxWrite,
+                    "maxWriteWithoutResponseLength" to maxWrite,
                     "services" to inventory,
                     "serviceUuids" to inventory.mapNotNull { it["uuid"] as? String },
                 ),
@@ -106,6 +111,33 @@ internal fun PocketBluetoothPlugin.connectBleDevice(
         pendingConnectionGenerations[deviceId] = generation
     }
     val callback = object : BluetoothGattCallback() {
+        private val connectFinished = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile
+        private var mtuTimeoutRunnable: Runnable? = null
+
+        private fun completeConnectResult(connection: PocketGattConnection) {
+            if (!connectFinished.compareAndSet(false, true)) return
+            mtuTimeoutRunnable?.let(mainHandler::removeCallbacks)
+            mtuTimeoutRunnable = null
+            val inventory = connection.serviceInventory()
+            val maxWrite = connection.maxWriteLength()
+            finishConnection(
+                deviceId,
+                ok(
+                    "realBle" to true,
+                    "device" to deviceId,
+                    "state" to "connected",
+                    "mtu" to connection.negotiatedMtu,
+                    "maxWriteLength" to maxWrite,
+                    "maxWriteWithResponseLength" to maxWrite,
+                    "maxWriteWithoutResponseLength" to maxWrite,
+                    "services" to inventory,
+                    "serviceUuids" to inventory.mapNotNull { it["uuid"] as? String },
+                ),
+                generation,
+            )
+        }
+
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val activeConnection = activeGattConnections[deviceId]
             val connection = activeConnection?.takeIf { it.ownsGatt(gatt) }
@@ -123,6 +155,15 @@ internal fun PocketBluetoothPlugin.connectBleDevice(
                         message,
                         expectedGatt = gatt,
                     )
+                    if (isPendingConnection(deviceId, generation)) {
+                        mtuTimeoutRunnable?.let(mainHandler::removeCallbacks)
+                        mtuTimeoutRunnable = null
+                        finishConnection(
+                            deviceId,
+                            error("hardware_bluetooth_disconnected", message),
+                            generation,
+                        )
+                    }
                     if (isNativeBleDisconnectConfirmation(newState)) {
                         confirmGattDisconnect(deviceId, connection, gatt)
                     }
@@ -209,18 +250,32 @@ internal fun PocketBluetoothPlugin.connectBleDevice(
                 connection.close()
                 return
             }
-            val inventory = connection.serviceInventory()
-            finishConnection(
-                deviceId,
-                ok(
-                    "realBle" to true,
-                    "device" to deviceId,
-                    "state" to "connected",
-                    "services" to inventory,
-                    "serviceUuids" to inventory.mapNotNull { it["uuid"] as? String },
-                ),
-                generation,
-            )
+            val mtuRequested = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try {
+                    gatt.requestMtu(512)
+                } catch (_: SecurityException) {
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+            if (!mtuRequested) {
+                completeConnectResult(connection)
+                return
+            }
+            val fallback = Runnable { completeConnectResult(connection) }
+            mtuTimeoutRunnable = fallback
+            mainHandler.postDelayed(fallback, 2_000L)
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            val connection = activeGattConnections[deviceId]?.takeIf { it.ownsGatt(gatt) } ?: return
+            if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                connection.negotiatedMtu = mtu
+            }
+            completeConnectResult(connection)
         }
 
         override fun onCharacteristicRead(

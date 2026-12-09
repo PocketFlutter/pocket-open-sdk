@@ -625,6 +625,14 @@ final class PocketScreenRecorderPlugin extends PocketPlugin {
         ),
       );
       _bufferedBytes += captured.pngBytes.lengthInBytes;
+    } on UnsupportedError catch (error) {
+      _stopSampling();
+      if (throwOnFailure) {
+        throw PocketCapabilityException(
+          'unsupported',
+          error.message ?? 'Screen capture is unsupported on this host',
+        );
+      }
     } on Object {
       if (throwOnFailure) {
         _stopSampling();
@@ -697,5 +705,8 @@ final class PocketScreenRecorderPlugin extends PocketPlugin {
   }
 
   static bool _detectMobilePlatform() =>
-      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+      !kIsWeb &&
+      (Platform.isAndroid ||
+          Platform.isIOS ||
+          Platform.operatingSystem == 'ohos');
 }

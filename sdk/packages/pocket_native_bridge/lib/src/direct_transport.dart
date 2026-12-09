@@ -59,6 +59,9 @@ abstract interface class PocketNativeDirectBindings {
 PocketNativeDirectBindings? tryCreateDefaultDirectBindings() =>
     tryCreatePlatformDirectBindings();
 
+/// Whether the current IO host operating system is HarmonyOS (`ohos`).
+bool get isPocketOhosHost => isOhosOperatingSystem;
+
 /// Coordinates synchronous FFI/JNI calls, async pending completion events, and
 /// domain event streams for `system`, `display`, and `router`.
 final class PocketNativeDirectChannel {
