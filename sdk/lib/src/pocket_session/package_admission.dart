@@ -69,6 +69,9 @@ extension _PocketSessionPackageAdmission on PocketSession {
                 (previous.preparationProgress?.processedFiles ?? 0);
         lastProgress = progress;
         if (advanced) restartIdleTimer(progress.stage);
+        if (!ready && progress.downloadedBytes > 0) {
+          _activeOpenTrace?.recordDownloadedBytes(progress.downloadedBytes);
+        }
         _recordTransferProgress(progress, updateStage: updateStage);
       },
     );
@@ -552,6 +555,256 @@ extension _PocketSessionPackageAdmission on PocketSession {
     stage = 'error';
     ready = false;
     _busy = false;
+    _activeOpenTrace?.markFailure(stage: stage, error: error);
     _notifySessionChanged();
+  }
+
+  Future<void> _initializeBody({
+    bool prepareForOpen = false,
+    bool cacheFirst = false,
+    PocketLaunchPolicy? launchPolicy,
+  }) async {
+    final cacheOnly = launchPolicy == PocketLaunchPolicy.cacheOnly;
+    final effectiveCacheFirst = switch (launchPolicy) {
+      PocketLaunchPolicy.cacheFirst => true,
+      PocketLaunchPolicy.networkFirst => false,
+      PocketLaunchPolicy.cacheOnly => false,
+      null => cacheFirst,
+    };
+    final effectivePrepareForOpen = switch (launchPolicy) {
+      PocketLaunchPolicy.cacheFirst => true,
+      PocketLaunchPolicy.networkFirst => true,
+      PocketLaunchPolicy.cacheOnly => false,
+      null => prepareForOpen,
+    };
+    var scheduleCacheFirstPreparation = false;
+    var coldDownloadRequired = false;
+    var cacheHit = false;
+    late final List<String> sources;
+    await Future.wait<void>([
+      performance.initialize(),
+      if (config.diagnostics != null)
+        config.diagnostics!.ensureCollector().then<void>((_) {}),
+      Future.wait<String>([
+        config.bootstrapMetadataJson != null
+            ? Future.value(config.bootstrapMetadataJson!)
+            : rootBundle.loadString(config.metadataAsset),
+        config.bootstrapManifestJson != null
+            ? Future.value(config.bootstrapManifestJson!)
+            : rootBundle.loadString(config.manifestAsset),
+      ]).then<void>((loaded) {
+        sources = loaded;
+      }),
+    ]);
+    final metadataSource = sources[0];
+    _metadata = Map<String, dynamic>.from(jsonDecode(metadataSource) as Map);
+    final manifestSource = sources[1];
+    final manifestJson = jsonDecode(manifestSource);
+    _embeddedManifest = PocketGuestManifest.fromJson(manifestJson);
+    final updateConfig = config.updates;
+    final embeddedBuild = resolvePocketEmbeddedBuild(
+      _metadata,
+      manifestJson,
+      requireBuild: updateConfig?.configured == true,
+    );
+    _embeddedBuild = embeddedBuild;
+    if (!_downloadOnOpen) {
+      final manifestVersion = manifestJson is Map
+          ? manifestJson['version']
+          : null;
+      _embeddedVersion =
+          _metadata['version'] as String? ??
+          (manifestVersion is String ? manifestVersion : null) ??
+          'embedded';
+    }
+    if (updateConfig != null && updateConfig.configured) {
+      final updates = await updateConfig.createUpdateDriver(
+        appId: appId,
+        metadata: _downloadOnOpen
+            ? (Map<String, dynamic>.from(_metadata)..remove('bytecodeBytes'))
+            : _metadata,
+        manifest: manifestJson,
+      );
+      if (updates == null) {
+        throw StateError('configured app updates did not create a coordinator');
+      }
+      if (_disposed) {
+        updates.dispose();
+        return;
+      }
+      _updates = updates;
+      if (_downloadOnOpen ||
+          effectivePrepareForOpen ||
+          effectiveCacheFirst ||
+          cacheOnly) {
+        try {
+          if (cacheOnly || effectiveCacheFirst) {
+            active = await updates.lastGood(allowActiveFallback: false);
+            if (_disposed) return;
+            if (active != null && active!.build < _embeddedBuild) {
+              active = null;
+            }
+            final staged = await _verifiedStagedCandidate(
+              updates,
+              mountedPackage: active,
+            );
+            if (_disposed) return;
+            if (staged != null) active = staged;
+            if (active == null && _downloadOnOpen) {
+              if (cacheOnly) {
+                throw const PocketPackageException(
+                  'No verified cached package available for cacheOnly launch',
+                  code: 'cache-missing',
+                );
+              }
+              coldDownloadRequired = true;
+              active = await _prepareOnOpen(updates);
+            } else {
+              cacheHit = true;
+              scheduleCacheFirstPreparation = effectiveCacheFirst;
+            }
+          } else if (effectivePrepareForOpen) {
+            coldDownloadRequired = true;
+            active = await _prepareOnOpen(updates, mountedPackage: active);
+          } else {
+            active = await updates.lastGood(allowActiveFallback: false);
+            if (_disposed) return;
+            if (active != null && active!.build < _embeddedBuild) {
+              active = null;
+            }
+            if (active == null) {
+              coldDownloadRequired = true;
+              active = await _prepareOnOpen(updates, mountedPackage: active);
+            } else {
+              cacheHit = true;
+            }
+          }
+        } catch (error) {
+          if (_disposed) return;
+          _failWithoutEmbedded(error);
+          rethrow;
+        }
+      } else {
+        cacheHit = true;
+        try {
+          active = await updates.lastGood();
+          if (active != null && embeddedBuild > active!.build) {
+            await updates.resetToEmbedded();
+            active = null;
+          }
+        } catch (error) {
+          lastError = 'Cached package rejected: $error';
+        }
+      }
+    } else {
+      cacheHit = true;
+    }
+    if (_disposed) return;
+    if (_downloadOnOpen && active == null) {
+      throw StateError('downloadOnOpen did not produce a verified package');
+    }
+    void publishInitial() {
+      if (_disposed) return;
+      stage = 'loading';
+      ready = true;
+      final build = active?.build ?? _embeddedBuild;
+      final trace = _activeOpenTrace;
+      if (trace != null) {
+        if (!_launchKindExplicit) {
+          trace.updateLaunchDetails(
+            launchKind: coldDownloadRequired
+                ? PocketLaunchKind.coldInstall
+                : PocketLaunchKind.cachedRestart,
+            cacheHit: cacheHit,
+            actualBuild: build,
+          );
+        }
+        trace.markReady(actualBuild: build);
+      }
+      config.diagnostics?.recordSessionLog(
+        appId: appId,
+        generation: generation,
+        tag: 'session.ready',
+        message:
+            'Session generation $generation initialized (${active?.version ?? _embeddedVersion})',
+        revision: build,
+        data: _traceLogData(trace),
+      );
+      _notifySessionChanged();
+      _watchStartup();
+    }
+
+    try {
+      await _withAdmittedPackage(active, () {});
+      await _configureBridge(active);
+      await _prepareBeforeGenerationMount(active, generation);
+      await _withAdmittedPackage(active, publishInitial);
+      if (scheduleCacheFirstPreparation) {
+        _scheduleCacheFirstPreparation();
+      }
+    } catch (error, stackTrace) {
+      _logCandidateFailure(
+        'initialize-admission-failure',
+        active,
+        error,
+        targetGeneration: generation,
+        stackTrace: stackTrace,
+      );
+      if (_downloadOnOpen ||
+          effectivePrepareForOpen ||
+          effectiveCacheFirst ||
+          cacheOnly) {
+        final failed = active;
+        if ((effectiveCacheFirst || cacheOnly) &&
+            failed?.needsActivation == true) {
+          final fallback = _downloadOnOpen
+              ? await _verifiedFallback(failed!)
+              : null;
+          if (!_downloadOnOpen) {
+            await _discardFailedStagedCandidate(failed!);
+            active = null;
+            _candidate = null;
+            _resetCacheOnHealth = true;
+            try {
+              await _configureBridge(null);
+              await _prepareBeforeGenerationMount(null, generation);
+              await _withAdmittedPackage(null, publishInitial);
+              return;
+            } catch (_) {}
+          }
+          if (fallback != null && !_disposed) {
+            active = fallback;
+            _candidate = null;
+            try {
+              await _configureBridge(fallback);
+              await _prepareBeforeGenerationMount(fallback, generation);
+              await _withAdmittedPackage(fallback, publishInitial);
+              return;
+            } catch (_) {}
+          }
+        } else if (_downloadOnOpen && !effectivePrepareForOpen) {
+          final fallback = failed == null
+              ? null
+              : await _verifiedFallback(failed);
+          if (fallback != null && !_disposed) {
+            active = fallback;
+            try {
+              await _configureBridge(fallback);
+              await _prepareBeforeGenerationMount(fallback, generation);
+              await _withAdmittedPackage(fallback, publishInitial);
+              return;
+            } catch (_) {}
+          }
+        }
+        _failWithoutEmbedded(error);
+        rethrow;
+      }
+      if (active == null) rethrow;
+      lastError = 'Cached capabilities rejected: $error';
+      active = null;
+      _resetCacheOnHealth = true;
+      await _configureBridge(null);
+      publishInitial();
+    }
   }
 }

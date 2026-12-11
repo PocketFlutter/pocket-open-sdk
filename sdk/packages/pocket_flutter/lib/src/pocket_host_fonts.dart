@@ -22,6 +22,28 @@ const int pocketHostAsciiStart = 0x20;
 /// Printable ASCII count (`0x20..=0x7E`).
 const int pocketHostAsciiCount = 95;
 
+/// Quantization step (`1/64 px`) applied to continuous runtime `fontSize`
+/// values so `PocketTextLayoutCache` stays bounded under fractional scaling.
+const double pocketFontSizeQuantizationStep = 64.0;
+
+/// Minimum supported logical font size in pixels.
+const double pocketMinFontSizePx = 1.0;
+
+/// Maximum supported logical font size in pixels.
+const double pocketMaxFontSizePx = 1024.0;
+
+/// Quantizes a continuous logical font size to the nearest `1/64 px` bucket,
+/// clamped to `[pocketMinFontSizePx, pocketMaxFontSizePx]`. Non-finite or
+/// non-positive inputs fall back to `16.0`.
+double quantizePocketFontSize(double fontSize) {
+  if (!fontSize.isFinite || fontSize <= 0.0) return 16.0;
+  final clamped = fontSize.clamp(pocketMinFontSizePx, pocketMaxFontSizePx);
+  final quantized =
+      (clamped * pocketFontSizeQuantizationStep).roundToDouble() /
+      pocketFontSizeQuantizationStep;
+  return quantized < pocketMinFontSizePx ? pocketMinFontSizePx : quantized;
+}
+
 /// Canonical logical pixel size per PocketJS font slot (`0..20`).
 const List<double> pocketFontSlotSizes = <double>[
   12,
@@ -148,6 +170,7 @@ TextStyle pocketTextStyleForSlot({
   Color? color,
   List<String> fontFamilyFallback = const <String>[],
   double? height,
+  TextLeadingDistribution? leadingDistribution,
   double letterSpacing = 0.0,
 }) {
   final isMono = pocketIsMonoSlot(slot);
@@ -177,16 +200,19 @@ TextStyle pocketTextStyleForSlot({
     fontFamilyFallback: effectiveFallback,
     fontWeight: pocketFontWeightForSlot(slot),
     height: height,
+    leadingDistribution: leadingDistribution,
     letterSpacing: letterSpacing == 0.0 ? null : letterSpacing,
     fontFeatures: pocketAdditiveFontFeatures,
   );
 }
 
 /// Measures a single Unicode scalar's unscaled advance width in logical pixels
-/// for [slot]. Returns `-1.0` for invalid slots or surrogate code points.
+/// for [slot] (or an explicit continuous [fontSize] when supplied). Returns
+/// `-1.0` for invalid slots or surrogate code points.
 double measurePocketHostScalarAdvance(
   int slot,
   int codepoint, {
+  double? fontSize,
   List<String> fontFamilyFallback = const <String>[],
 }) {
   if (slot < 0 || slot >= pocketHostFontSlotCount) return -1.0;
@@ -199,27 +225,34 @@ double measurePocketHostScalarAdvance(
   return measurePocketHostTextRunString(
     slot,
     String.fromCharCode(codepoint),
+    fontSize: fontSize,
     fontFamilyFallback: fontFamilyFallback,
   );
 }
 
 /// Measures a shaped single-line string (including grapheme clusters, emoji
 /// ZWJ sequences, combining marks, and complex scripts) using the exact slot
-/// [TextStyle] and [tracking] used by `PocketCanvasPainter`.
+/// [TextStyle] (with optional continuous [fontSize]) and [tracking] used by
+/// `PocketCanvasPainter`.
 double measurePocketHostTextRunString(
   int slot,
   String text, {
   double tracking = 0.0,
+  double? fontSize,
   List<String> fontFamilyFallback = const <String>[],
 }) {
   if (slot < 0 || slot >= pocketHostFontSlotCount) return -1.0;
   if (!tracking.isFinite) return -1.0;
+  if (fontSize != null && (!fontSize.isFinite || fontSize <= 0.0)) return -1.0;
   if (text.isEmpty) return 0.0;
   final sanitized = text.contains('\r') ? text.replaceAll('\r', '') : text;
   if (sanitized.isEmpty) return 0.0;
+  final resolvedSize = fontSize == null
+      ? pocketFontSizeForSlot(slot)
+      : quantizePocketFontSize(fontSize);
   final style = pocketTextStyleForSlot(
     slot: slot,
-    fontSize: pocketFontSizeForSlot(slot),
+    fontSize: resolvedSize,
     fontFamilyFallback: fontFamilyFallback,
     letterSpacing: tracking,
   );

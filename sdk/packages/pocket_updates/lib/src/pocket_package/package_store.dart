@@ -194,6 +194,7 @@ final class PocketPackageStore {
       throw const PocketPackageException(
         'file exceeds size limit',
         code: 'download-size',
+        stage: PocketPackageErrorStage.blob,
       );
     final temporary = File(
       path.join(
@@ -215,6 +216,7 @@ final class PocketPackageStore {
           throw const PocketPackageException(
             'download exceeded declared size',
             code: 'download-size',
+            stage: PocketPackageErrorStage.blob,
           );
         }
         sink.add(chunk);
@@ -228,6 +230,7 @@ final class PocketPackageStore {
         throw const PocketPackageException(
           'download hash or size mismatch',
           code: 'download-hash',
+          stage: PocketPackageErrorStage.verify,
         );
       }
       final target = File(path.join(_blobs.path, file.sha256));
@@ -290,6 +293,7 @@ final class PocketPackageStore {
       throw const PocketPackageException(
         'file exceeds size limit',
         code: 'download-size',
+        stage: PocketPackageErrorStage.blob,
       );
     }
     final partial = _partialBlobFile(file.sha256);
@@ -341,6 +345,7 @@ final class PocketPackageStore {
           throw const PocketPackageException(
             'download exceeded declared size',
             code: 'download-size',
+            stage: PocketPackageErrorStage.blob,
           );
         }
         sink.add(chunk);
@@ -356,6 +361,7 @@ final class PocketPackageStore {
         throw const PocketPackageException(
           'download hash or size mismatch',
           code: 'download-hash',
+          stage: PocketPackageErrorStage.verify,
         );
       }
       final target = File(path.join(_blobs.path, file.sha256));
@@ -416,12 +422,14 @@ final class PocketPackageStore {
       throw PocketPackageException(
         'unsupported bundle format ${bundle.format}',
         code: 'manifest-bundle',
+        stage: PocketPackageErrorStage.bundle,
       );
     }
     if (bundle.format == '7z' && archiveExtractor == null) {
       throw const PocketPackageException(
         '7z bundles require native archive extraction',
         code: 'native-archive-unavailable',
+        stage: PocketPackageErrorStage.extract,
       );
     }
     await initialize();
@@ -429,6 +437,7 @@ final class PocketPackageStore {
       throw const PocketPackageException(
         'bundle exceeds size limit',
         code: 'download-size',
+        stage: PocketPackageErrorStage.bundle,
       );
     }
     final temporaryId =
@@ -452,6 +461,7 @@ final class PocketPackageStore {
           throw const PocketPackageException(
             'bundle download exceeded declared size',
             code: 'download-size',
+            stage: PocketPackageErrorStage.bundle,
           );
         }
         sink.add(chunk);
@@ -467,6 +477,7 @@ final class PocketPackageStore {
         throw const PocketPackageException(
           'bundle download hash or size mismatch',
           code: 'download-hash',
+          stage: PocketPackageErrorStage.verify,
         );
       }
       cancellation.throwIfCancelled();

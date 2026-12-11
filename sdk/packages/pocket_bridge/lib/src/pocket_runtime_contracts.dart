@@ -7,21 +7,83 @@ import 'package:pocket_flutter/src/pocket_package.dart' show PocketPackageSource
 
 import 'pocket_guest_manifest.dart';
 
+abstract final class PocketPackageErrorStage {
+  static const String index = 'index';
+  static const String manifest = 'manifest';
+  static const String bundle = 'bundle';
+  static const String blob = 'blob';
+  static const String verify = 'verify';
+  static const String extract = 'extract';
+  static const Set<String> values = <String>{
+    index,
+    manifest,
+    bundle,
+    blob,
+    verify,
+    extract,
+  };
+}
+
 final class PocketPackageException implements Exception {
-  const PocketPackageException(this.message, {this.code = 'package'});
+  const PocketPackageException(
+    this.message, {
+    this.code = 'package',
+    this.stage,
+    this.httpStatus,
+    this.failedUrl,
+  });
 
   final String message;
   final String code;
+  final String? stage;
+  final int? httpStatus;
+  final String? failedUrl;
+
+  PocketPackageException withContext({
+    String? stage,
+    int? httpStatus,
+    String? failedUrl,
+  }) => PocketPackageException(
+    message,
+    code: code,
+    stage: this.stage ?? stage,
+    httpStatus: this.httpStatus ?? httpStatus,
+    failedUrl: this.failedUrl ?? failedUrl,
+  );
 
   @override
-  String toString() => 'PocketPackageException($code): $message';
+  String toString() {
+    final details = <String>[
+      if (stage != null) 'stage=$stage',
+      if (httpStatus != null) 'http=$httpStatus',
+      if (failedUrl != null) 'url=$failedUrl',
+    ];
+    final suffix = details.isEmpty ? '' : ' [${details.join(', ')}]';
+    return 'PocketPackageException($code): $message$suffix';
+  }
 }
 
 final class PocketPackageFormatException extends PocketPackageException {
   const PocketPackageFormatException(
     super.message, {
     super.code = 'manifest-format',
+    super.stage,
+    super.httpStatus,
+    super.failedUrl,
   });
+
+  @override
+  PocketPackageFormatException withContext({
+    String? stage,
+    int? httpStatus,
+    String? failedUrl,
+  }) => PocketPackageFormatException(
+    message,
+    code: code,
+    stage: this.stage ?? stage,
+    httpStatus: this.httpStatus ?? httpStatus,
+    failedUrl: this.failedUrl ?? failedUrl,
+  );
 }
 
 /// Work reported while a downloaded package moves through extraction,

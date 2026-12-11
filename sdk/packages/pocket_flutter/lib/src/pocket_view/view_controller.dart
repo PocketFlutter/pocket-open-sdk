@@ -80,6 +80,8 @@ final class PocketViewController {
   _PocketOffscreenSceneCaptureCallback? _captureOffscreenScene;
   bool Function()? _refreshHostFonts;
   PocketTextLayoutCacheStats Function()? _textLayoutCacheStats;
+  List<Map<String, dynamic>> Function()? _videoDiagnosticsSnapshot;
+  String? Function()? _lastVideoErrorSummary;
   bool _sceneCaptureInFlight = false;
 
   /// Read-only counters of the attached [PocketView]'s text layout cache, or
@@ -87,6 +89,15 @@ final class PocketViewController {
   /// evictions) when tuning [PocketView.textLayoutCacheCapacity].
   PocketTextLayoutCacheStats? get textLayoutCacheStats =>
       _textLayoutCacheStats?.call();
+
+  /// Read-only snapshot of all video surface diagnostics on the attached
+  /// [PocketView], sorted by video id.
+  List<Map<String, dynamic>> get videoDiagnosticsSnapshot =>
+      _videoDiagnosticsSnapshot?.call() ?? const <Map<String, dynamic>>[];
+
+  /// Read-only summary of the most recent video error (`video=<id>:<state>:<error>`),
+  /// or null when no video error is recorded.
+  String? get lastVideoErrorSummary => _lastVideoErrorSummary?.call();
 
   /// Only trusted, compiled host providers can authorize a platform texture.
   /// A downloaded guest cannot render an arbitrary Flutter texture handle.
@@ -574,6 +585,8 @@ final class PocketViewController {
     _PocketOffscreenSceneCaptureCallback? captureOffscreenScene,
     bool Function()? refreshHostFonts,
     PocketTextLayoutCacheStats Function()? textLayoutCacheStats,
+    List<Map<String, dynamic>> Function()? videoDiagnosticsSnapshot,
+    String? Function()? lastVideoErrorSummary,
   }) {
     _clearPendingMessages();
     _generation++;
@@ -589,6 +602,8 @@ final class PocketViewController {
     _captureOffscreenScene = captureOffscreenScene;
     _refreshHostFonts = refreshHostFonts;
     _textLayoutCacheStats = textLayoutCacheStats;
+    _videoDiagnosticsSnapshot = videoDiagnosticsSnapshot;
+    _lastVideoErrorSummary = lastVideoErrorSummary;
   }
 
   void _detach(PocketRuntime runtime) {
@@ -607,6 +622,8 @@ final class PocketViewController {
       _captureOffscreenScene = null;
       _refreshHostFonts = null;
       _textLayoutCacheStats = null;
+      _videoDiagnosticsSnapshot = null;
+      _lastVideoErrorSummary = null;
       return;
     }
     _generation++;
@@ -622,6 +639,8 @@ final class PocketViewController {
     _captureOffscreenScene = null;
     _refreshHostFonts = null;
     _textLayoutCacheStats = null;
+    _videoDiagnosticsSnapshot = null;
+    _lastVideoErrorSummary = null;
     _clearPendingMessages();
   }
 

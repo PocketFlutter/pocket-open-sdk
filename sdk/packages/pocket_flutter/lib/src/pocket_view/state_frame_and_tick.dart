@@ -234,6 +234,12 @@ extension _PocketViewStateFrameAndTick on _PocketViewState {
     return auxiliary != null && scanOps(auxiliary.ops);
   }
 
+  void _commitVisualFrame(PocketFrame visual, {required bool visualChanged}) {
+    _frame = visual;
+    _auxiliaryFrame = visual.auxiliary;
+    if (visualChanged) _markSceneNeedsBuild();
+  }
+
   void _applyFrame(PocketFrame next, {bool requestResources = true}) {
     if (identical(_frame, next)) return;
     final visual = _visualFrame(next);
@@ -253,9 +259,6 @@ extension _PocketViewStateFrameAndTick on _PocketViewState {
     final nextFocus = focusedApplication(visual);
     _beginInvalidationBatch();
     try {
-      _frame = visual;
-      _auxiliaryFrame = visual.auxiliary;
-      if (visualChanged) _markSceneNeedsBuild();
       if (nextFocus != null && nextFocus != previousFocus) {
         _cancelPointerSequences();
         _dismissTextInput(reason: 'compositor.focus', rebuild: false);
@@ -266,8 +269,35 @@ extension _PocketViewStateFrameAndTick on _PocketViewState {
       // intermediate platform operation. Other event dispatch remains after
       // the resource request is scheduled.
       _handleVideoEvents(next.events);
-      if (requestResources && _needsResourceSync(next)) {
-        unawaited(_requestResources(next));
+      final useSwapBarrier =
+          requestResources &&
+          !_loading &&
+          next.releasedResources.isNotEmpty &&
+          _hasUnreadyImageAssets(next);
+      if (useSwapBarrier) {
+        unawaited(
+          _applyFrameWithSwapBarrier(
+            next,
+            visual,
+            visualChanged: visualChanged,
+          ),
+        );
+      } else {
+        _swapFrameGeneration++;
+        if (_deferredReleasedImages.isNotEmpty) {
+          final keepAssets = _imageAssetsForFrame(next);
+          final toRelease = _deferredReleasedImages
+              .where((asset) => !keepAssets.contains(asset))
+              .toList(growable: false);
+          _deferredReleasedImages.clear();
+          if (toRelease.isNotEmpty) {
+            _releaseImages(toRelease);
+          }
+        }
+        _commitVisualFrame(visual, visualChanged: visualChanged);
+        if (requestResources && _needsResourceSync(next)) {
+          unawaited(_requestResources(next));
+        }
       }
       _handleEvents(next.events);
     } finally {

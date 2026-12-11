@@ -74,13 +74,15 @@ export 'package:pocket_bridge/pocket_bridge.dart'
         PocketDiagnosticsSink,
         PocketUpdateSpec;
 export 'src/performance_history.dart' show PerformanceHistory;
-export 'src/pocket_app.dart' show PocketApp, PocketGuest;
+export 'src/pocket_app.dart' show PocketApp, PocketErrorBuilder, PocketGuest;
 export 'src/pocket_config.dart';
 export 'src/pocket_distribution.dart'
     show
         pocketAppStoreDistribution,
         pocketRemoteCodeEnabled,
         pocketSessionRecordingEnabled;
+export 'src/pocket_open_trace.dart';
 export 'src/pocket_session.dart'
     show PocketSession, PocketSessionGenerationMountHook;
+export 'src/pocket_session_pool.dart';
 export 'src/pocket_worker.dart';

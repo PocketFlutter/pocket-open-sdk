@@ -11,6 +11,7 @@ import 'package:pocket_bridge/pocket_bridge.dart';
 
 import 'pocket_config.dart';
 import 'pocket_distribution.dart';
+import 'pocket_open_trace.dart';
 import 'pocket_worker.dart';
 import 'performance_history.dart';
 
@@ -266,6 +267,37 @@ final class PocketSession extends ChangeNotifier {
   Future<void>? _initializeFuture;
   Future<void>? _backgroundPreparation;
   Map<String, dynamic> Function()? _pendingRecordingStartedStatus;
+  PocketOpenTrace? _activeOpenTrace;
+  PocketLaunchPolicy? _launchPolicy;
+  bool _launchKindExplicit = false;
+
+  /// Active timing trace for the current open or re-entry lifecycle.
+  PocketOpenTrace? get activeOpenTrace => _activeOpenTrace;
+
+  /// Whether initialization has started or completed for this session.
+  bool get isInitialized => _initializeFuture != null || ready;
+
+  /// Starts and attaches a new [PocketOpenTrace] for the current open attempt.
+  PocketOpenTrace beginOpenTrace({
+    String? requestId,
+    String environment = 'prod',
+    String accountId = '',
+    PocketLaunchKind? launchKind,
+    String? hostVersion,
+    bool cacheHit = false,
+  }) => _beginOpenTraceImpl(
+    requestId: requestId,
+    environment: environment,
+    accountId: accountId,
+    launchKind: launchKind,
+    hostVersion: hostVersion,
+    cacheHit: cacheHit,
+  );
+
+  /// Records the `session.interactive` milestone on [activeOpenTrace] and emits
+  /// a correlated diagnostics log entry under the same `requestId`.
+  void markInteractive({String source = 'session.interactive', DateTime? at}) =>
+      _markInteractiveImpl(source: source, at: at);
 
   void _restartForRecording(Map<String, dynamic> Function() statusProvider) {
     if (_disposed) return;
@@ -289,240 +321,40 @@ final class PocketSession extends ChangeNotifier {
   Future<void> initialize({
     bool prepareForOpen = false,
     bool cacheFirst = false,
+    PocketLaunchPolicy? launchPolicy,
   }) {
     if (_disposed) return Future<void>.error(StateError('Session is closed'));
     final existing = _initializeFuture;
     if (existing != null) return existing;
+    _launchPolicy = launchPolicy;
+    _activeOpenTrace ??= beginOpenTrace();
     final future = _initialize(
       prepareForOpen: prepareForOpen,
       cacheFirst: cacheFirst,
+      launchPolicy: launchPolicy,
     );
     _initializeFuture = future;
     return future;
   }
 
+  /// Clears a previous initialization/runtime failure and re-runs [initialize].
+  Future<void> retryInitialize({PocketLaunchPolicy? launchPolicy}) =>
+      _retryInitializeImpl(launchPolicy: launchPolicy);
+
   Future<void> _initialize({
     bool prepareForOpen = false,
     bool cacheFirst = false,
+    PocketLaunchPolicy? launchPolicy,
   }) async {
-    var scheduleCacheFirstPreparation = false;
-    // History restoration and bootstrap assets are independent. Drain every
-    // operation, including on failure, before admission or close completes.
-    late final List<String> sources;
-    await Future.wait<void>([
-      performance.initialize(),
-      if (config.diagnostics != null)
-        config.diagnostics!.ensureCollector().then<void>((_) {}),
-      Future.wait<String>([
-        config.bootstrapMetadataJson != null
-            ? Future.value(config.bootstrapMetadataJson!)
-            : rootBundle.loadString(config.metadataAsset),
-        config.bootstrapManifestJson != null
-            ? Future.value(config.bootstrapManifestJson!)
-            : rootBundle.loadString(config.manifestAsset),
-      ]).then<void>((loaded) {
-        sources = loaded;
-      }),
-    ]);
-    final metadataSource = sources[0];
-    _metadata = Map<String, dynamic>.from(jsonDecode(metadataSource) as Map);
-    final manifestSource = sources[1];
-    final manifestJson = jsonDecode(manifestSource);
-    _embeddedManifest = PocketGuestManifest.fromJson(manifestJson);
-    final updateConfig = config.updates;
-    final embeddedBuild = resolvePocketEmbeddedBuild(
-      _metadata,
-      manifestJson,
-      // Remote-only bootstrap metadata also pins the oldest allowed release.
-      // Requiring a build prevents first-install replay of older signed code.
-      requireBuild: updateConfig?.configured == true,
-    );
-    _embeddedBuild = embeddedBuild;
-    if (!_downloadOnOpen) {
-      final manifestVersion = manifestJson is Map
-          ? manifestJson['version']
-          : null;
-      _embeddedVersion =
-          _metadata['version'] as String? ??
-          (manifestVersion is String ? manifestVersion : null) ??
-          'embedded';
-    }
-    if (updateConfig != null && updateConfig.configured) {
-      final updates = await updateConfig.createUpdateDriver(
-        appId: appId,
-        metadata: _downloadOnOpen
-            ? (Map<String, dynamic>.from(_metadata)..remove('bytecodeBytes'))
-            : _metadata,
-        manifest: manifestJson,
-      );
-      if (updates == null) {
-        throw StateError('configured app updates did not create a coordinator');
-      }
-      // The coordinator owns an HTTP client. If the widget was disposed while
-      // assets/path resolution was in flight, no session field existed yet for
-      // dispose() to close, so close this local coordinator before returning.
-      if (_disposed) {
-        updates.dispose();
-        return;
-      }
-      _updates = updates;
-      if (_downloadOnOpen || prepareForOpen || cacheFirst) {
-        // Opening a remote mini-app first reuses only a verified healthy
-        // package. With no healthy cache, the coordinator performs the full
-        // signed-manifest/blob admission path and stages a candidate; no
-        // local qjbc/PAK fallback is available in downloadOnOpen mode. The
-        // explicit cacheFirst path starts from a verified local package (or
-        // the validated bundle) and stages remote updates without switching
-        // this generation. The strict default checks and mounts before entry.
-        try {
-          if (cacheFirst) {
-            active = await updates.lastGood(allowActiveFallback: false);
-            if (_disposed) return;
-            if (active != null && active!.build < _embeddedBuild) {
-              // Keep stale healthy pointers as anti-downgrade baselines, but
-              // never run them below the current bundled executable floor.
-              active = null;
-            }
-            final staged = await _verifiedStagedCandidate(
-              updates,
-              mountedPackage: active,
-            );
-            if (_disposed) return;
-            if (staged != null) active = staged;
-            if (active == null && _downloadOnOpen) {
-              // Remote-only cold start: there is no local runtime to show, so
-              // retain the original bounded signed download/verification gate.
-              active = await _prepareOnOpen(updates);
-            } else {
-              // A trusted bundled package is local runtime data even before
-              // a signed package has reached lastGood.
-              scheduleCacheFirstPreparation = true;
-            }
-          } else if (prepareForOpen) {
-            active = await _prepareOnOpen(
-              updates,
-              mountedPackage: active,
-            );
-          } else {
-            active = await updates.lastGood(allowActiveFallback: false);
-            if (_disposed) return;
-            if (active != null && active!.build < _embeddedBuild) {
-              // Keep the old pointers as a downgrade baseline. A stale healthy
-              // cache must not run, but prepare() can still use it to enforce
-              // the bootstrap floor while fetching the current release.
-              active = null;
-            }
-            if (active == null) {
-              active = await _prepareOnOpen(
-                updates,
-                mountedPackage: active,
-              );
-            }
-          }
-        } catch (error) {
-          if (_disposed) return;
-          _failWithoutEmbedded(error);
-          rethrow;
-        }
-      } else {
-        try {
-          active = await updates.lastGood();
-          if (active != null && embeddedBuild > active!.build) {
-            await updates.resetToEmbedded();
-            active = null;
-          }
-        } catch (error) {
-          lastError = 'Cached package rejected: $error';
-        }
-      }
-    }
-    if (_disposed) return;
-    if (_downloadOnOpen && active == null) {
-      throw StateError('downloadOnOpen did not produce a verified package');
-    }
-    void publishInitial() {
-      if (_disposed) return;
-      stage = 'loading';
-      ready = true;
-      config.diagnostics?.recordSessionLog(
-        appId: appId,
-        generation: generation,
-        tag: 'session.ready',
-        message:
-            'Session generation $generation initialized (${active?.version ?? _embeddedVersion})',
-        revision: active?.build ?? _embeddedBuild,
-      );
-      notifyListeners();
-      _watchStartup();
-    }
-
     try {
-      await _withAdmittedPackage(active, () {});
-      await _configureBridge(active);
-      await _prepareBeforeGenerationMount(active, generation);
-      await _withAdmittedPackage(active, publishInitial);
-      if (scheduleCacheFirstPreparation) {
-        _scheduleCacheFirstPreparation();
-      }
-    } catch (error, stackTrace) {
-      _logCandidateFailure(
-        'initialize-admission-failure',
-        active,
-        error,
-        targetGeneration: generation,
-        stackTrace: stackTrace,
+      await _initializeBody(
+        prepareForOpen: prepareForOpen,
+        cacheFirst: cacheFirst,
+        launchPolicy: launchPolicy,
       );
-      if (_downloadOnOpen || prepareForOpen || cacheFirst) {
-        final failed = active;
-        if (cacheFirst && failed?.needsActivation == true) {
-          final fallback = _downloadOnOpen
-              ? await _verifiedFallback(failed!)
-              : null;
-          if (!_downloadOnOpen) {
-            await _discardFailedStagedCandidate(failed!);
-            active = null;
-            _candidate = null;
-            _resetCacheOnHealth = true;
-            try {
-              await _configureBridge(null);
-              await _prepareBeforeGenerationMount(null, generation);
-              await _withAdmittedPackage(null, publishInitial);
-              return;
-            } catch (_) {}
-          }
-          if (fallback != null && !_disposed) {
-            active = fallback;
-            _candidate = null;
-            try {
-              await _configureBridge(fallback);
-              await _prepareBeforeGenerationMount(fallback, generation);
-              await _withAdmittedPackage(fallback, publishInitial);
-              return;
-            } catch (_) {}
-          }
-        } else if (_downloadOnOpen && !prepareForOpen) {
-          final fallback = failed == null
-              ? null
-              : await _verifiedFallback(failed);
-          if (fallback != null && !_disposed) {
-            active = fallback;
-            try {
-              await _configureBridge(fallback);
-              await _prepareBeforeGenerationMount(fallback, generation);
-              await _withAdmittedPackage(fallback, publishInitial);
-              return;
-            } catch (_) {}
-          }
-        }
-        _failWithoutEmbedded(error);
-        rethrow;
-      }
-      if (active == null) rethrow;
-      lastError = 'Cached capabilities rejected: $error';
-      active = null;
-      _resetCacheOnHealth = true;
-      await _configureBridge(null);
-      publishInitial();
+    } on Object catch (error) {
+      _recordInitFailure(error);
+      rethrow;
     }
   }
 
@@ -672,6 +504,14 @@ final class PocketSession extends ChangeNotifier {
       !_disposed && controller.send(method: method, params: params, wake: wake);
 
   void onEvent(PocketEvent event) {
+    if (event.method == 'session.interactive' || event.method == 'ui.ready') {
+      markInteractive(source: event.method);
+    } else if (event.method == 'host.request') {
+      final capability = event.params['capability'];
+      if (capability == 'session.interactive' || capability == 'ui.ready') {
+        markInteractive(source: capability as String);
+      }
+    }
     for (final listener in List<PocketSessionEventListener>.of(
       _eventListeners,
     )) {
@@ -710,12 +550,14 @@ final class PocketSession extends ChangeNotifier {
   void onReady(PocketViewController _) {
     _firstFrameReady = true;
     _startupTimer?.cancel();
+    _activeOpenTrace?.markFirstFrame();
     config.diagnostics?.recordSessionLog(
       appId: appId,
       generation: generation,
       tag: 'session.first_frame',
       message: 'First frame ready for generation $generation',
       revision: active?.build ?? _embeddedBuild,
+      data: _traceLogData(_activeOpenTrace),
     );
     final recordingStarted = _pendingRecordingStartedStatus;
     _pendingRecordingStartedStatus = null;
@@ -747,6 +589,9 @@ final class PocketSession extends ChangeNotifier {
         if (_disposed || generation != mountedGeneration) return;
         stage = _updates == null ? 'not_configured' : 'ready';
         _busy = false;
+        _activeOpenTrace?.markHealthy(
+          actualBuild: package?.build ?? _embeddedBuild,
+        );
         config.diagnostics?.recordSessionLog(
           appId: appId,
           generation: mountedGeneration,
@@ -754,6 +599,7 @@ final class PocketSession extends ChangeNotifier {
           message:
               'Generation $mountedGeneration promoted healthy (${package?.version ?? _embeddedVersion})',
           revision: package?.build ?? _embeddedBuild,
+          data: _traceLogData(_activeOpenTrace),
         );
         _send('updates.changed', await status());
       } catch (error) {

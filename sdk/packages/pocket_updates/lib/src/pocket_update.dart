@@ -35,7 +35,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     this.expectedProtocol = 1,
     this.maxRetries = 2,
     this.retryDelay = const Duration(milliseconds: 250),
-    this.maxManifestBytes = 1024 * 1024,
+    this.maxManifestBytes = defaultMaxManifestBytes,
     this.maxFileBytes = 256 * 1024 * 1024,
     this.maxEntryBytes = 16 * 1024 * 1024,
     this.maxPakBytes = 256 * 1024 * 1024,
@@ -46,12 +46,16 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     this.allowDowngrade = false,
     this.trustStore,
     this.trustPolicyUri,
+    this.onBundleFallback,
     Iterable<String> debugHttpHosts = const <String>[],
   }) : transport = transport ?? HttpPocketUpdateTransport(),
        fallbackManifestUris = List<Uri>.unmodifiable(fallbackManifestUris),
        debugHttpHosts = Set<String>.unmodifiable(
          debugHttpHosts.map((host) => host.toLowerCase()),
        );
+
+  /// Default maximum signed manifest / index envelope size (`4 MiB`).
+  static const int defaultMaxManifestBytes = 4 * 1024 * 1024;
 
   final Uri manifestUri;
   final List<Uri> fallbackManifestUris;
@@ -79,6 +83,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
   /// bypass.
   final PocketTrustStore? trustStore;
   final Uri? trustPolicyUri;
+  final PocketBundleFallbackCallback? onBundleFallback;
   final Set<String> debugHttpHosts;
 
   PocketPackageStore get _store => store.scoped(appId);
@@ -338,6 +343,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
   Future<PocketPreparedPackage> prepare({
     PocketCancellationToken? cancellation,
     PocketUpdateProgressCallback? onProgress,
+    PocketBundleFallbackCallback? onBundleFallback,
     PocketUpdateMode mode = PocketUpdateMode.auto,
     PocketUpdateTarget target = const PocketUpdateTarget.all(),
 
@@ -365,7 +371,14 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     final signed = fetched.signed;
     final artifactManifestUri = fetched.uri;
     final originManifestUri = fetched.originUri;
-    await verifier.verify(signed);
+    try {
+      await verifier.verify(signed);
+    } on PocketPackageException catch (error) {
+      throw error.withContext(
+        stage: PocketPackageErrorStage.verify,
+        failedUrl: _redactUpdateUri(artifactManifestUri),
+      );
+    }
     final currentGood = await _store.lastGood(verifier: verifier);
     final currentActive = await _store.active(verifier: verifier);
     // A hidden prewarm can have a fully admitted package in memory while both
@@ -466,8 +479,12 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     var downloadedBytes = 0;
     var reusedBytes = 0;
 
-    if (resolvedMode == PocketUpdateMode.zip) {
+    var effectiveMode = resolvedMode;
+    if (effectiveMode == PocketUpdateMode.zip) {
       final bundle = signed.payload.bundle!;
+      final redactedBundleUrl = _redactUpdateUri(
+        _resolveBundleUri(originManifestUri, artifactManifestUri, bundle),
+      );
       _report(
         onProgress,
         PocketUpdateProgress(
@@ -477,48 +494,80 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
         ),
       );
       final included = bundle.blobs?.toSet();
-      blobs.addAll(
-        await _downloadBundleZip(
-          originManifestUri: originManifestUri,
-          artifactManifestUri: artifactManifestUri,
-          bundle: bundle,
-          expectedFiles: included == null
-              ? files
-              : files.where((file) => included.contains(file.sha256)).toList(),
-          token: token,
-          callback: onProgress,
-          onArchiveVerified: () {
-            _report(
+      try {
+        blobs.addAll(
+          await _downloadBundleZip(
+            originManifestUri: originManifestUri,
+            artifactManifestUri: artifactManifestUri,
+            bundle: bundle,
+            expectedFiles: included == null
+                ? files
+                : files
+                      .where((file) => included.contains(file.sha256))
+                      .toList(),
+            token: token,
+            callback: onProgress,
+            onArchiveVerified: () {
+              _report(
+                onProgress,
+                PocketUpdateProgress(
+                  stage: PocketUpdateStage.verifying,
+                  downloadedBytes: bundle.size,
+                  totalBytes: bundle.size,
+                  fileSha256: bundle.sha256,
+                ),
+              );
+            },
+            onPreparationProgress: (progress) => _report(
               onProgress,
               PocketUpdateProgress(
                 stage: PocketUpdateStage.verifying,
                 downloadedBytes: bundle.size,
                 totalBytes: bundle.size,
                 fileSha256: bundle.sha256,
+                preparationProgress: progress,
               ),
-            );
-          },
-          onPreparationProgress: (progress) => _report(
-            onProgress,
-            PocketUpdateProgress(
-              stage: PocketUpdateStage.verifying,
-              downloadedBytes: bundle.size,
-              totalBytes: bundle.size,
-              fileSha256: bundle.sha256,
-              preparationProgress: progress,
             ),
           ),
-        ),
-      );
-      downloadedFiles = 1;
-      reusedFiles = 0;
-      downloadedBytes = bundle.size;
-      reusedBytes = 0;
+        );
+        downloadedFiles = 1;
+        reusedFiles = 0;
+        downloadedBytes = bundle.size;
+        reusedBytes = 0;
+      } on PocketUpdateCancellation {
+        rethrow;
+      } catch (error) {
+        if (mode != PocketUpdateMode.auto ||
+            !_isBundleFallbackEligibleError(error)) {
+          rethrow;
+        }
+        effectiveMode = PocketUpdateMode.granular;
+        blobs.clear();
+        downloadedFiles = 0;
+        reusedFiles = 0;
+        downloadedBytes = 0;
+        reusedBytes = 0;
+        final pkgError = error is PocketPackageException ? error : null;
+        final fallbackHandler = onBundleFallback ?? this.onBundleFallback;
+        fallbackHandler?.call(
+          PocketBundleFallbackEvent(
+            bundleUrl: redactedBundleUrl,
+            httpStatus: _extractHttpStatus(error),
+            errorCode: pkgError?.code ?? 'download',
+            reason: _sanitizeUpdateText(
+              pkgError?.message ?? error.toString(),
+            ),
+            appId: signed.payload.appId,
+            version: signed.payload.version,
+            build: signed.payload.build,
+          ),
+        );
+      }
     }
     // A partial base archive is an explicitly signed subset, never an excuse
     // to accept an incomplete archive. Fetch its remaining declared blobs via
     // the same cache/downloader as granular updates, then stage the full PAK.
-    if (resolvedMode != PocketUpdateMode.zip ||
+    if (effectiveMode != PocketUpdateMode.zip ||
         signed.payload.bundle!.blobs != null) {
       final missingFiles = <PocketManifestFile>[];
       for (final file in files) {
@@ -573,7 +622,7 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       }
     }
     token.throwIfCancelled();
-    if (resolvedMode != PocketUpdateMode.zip || downloadedFiles > 1) {
+    if (effectiveMode != PocketUpdateMode.zip || downloadedFiles > 1) {
       _report(
         onProgress,
         const PocketUpdateProgress(stage: PocketUpdateStage.verifying),
@@ -584,27 +633,36 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       throw const PocketPackageException(
         'entry blob missing',
         code: 'entry-file',
+        stage: PocketPackageErrorStage.verify,
       );
-    final package = await _store.stage(
-      signed: signed,
-      verifier: verifier,
-      entryBlob: entryBlob,
-      blobs: blobs,
-      cancellation: token,
-      onPreparationProgress: (progress) => _report(
-        onProgress,
-        PocketUpdateProgress(
-          stage: PocketUpdateStage.verifying,
-          downloadedBytes: downloadedBytes,
-          totalBytes: downloadedBytes,
-          preparationProgress: progress,
+    final PocketPackage package;
+    try {
+      package = await _store.stage(
+        signed: signed,
+        verifier: verifier,
+        entryBlob: entryBlob,
+        blobs: blobs,
+        cancellation: token,
+        onPreparationProgress: (progress) => _report(
+          onProgress,
+          PocketUpdateProgress(
+            stage: PocketUpdateStage.verifying,
+            downloadedBytes: downloadedBytes,
+            totalBytes: downloadedBytes,
+            preparationProgress: progress,
+          ),
         ),
-      ),
-    );
+      );
+    } on PocketPackageException catch (error) {
+      throw error.withContext(
+        stage: PocketPackageErrorStage.verify,
+        failedUrl: _redactUpdateUri(artifactManifestUri),
+      );
+    }
     return PocketPreparedPackage(
       package: package,
       needsActivation: true,
-      deliveryMode: resolvedMode,
+      deliveryMode: effectiveMode,
       target: target,
       downloadedFiles: downloadedFiles,
       reusedFiles: reusedFiles,

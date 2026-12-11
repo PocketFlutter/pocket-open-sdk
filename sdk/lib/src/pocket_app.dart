@@ -9,18 +9,34 @@ import 'pocket_config.dart';
 import 'pocket_session.dart';
 import 'pocket_startup_indicator.dart';
 
+/// Builds a host-owned error UI when guest startup or runtime execution fails.
+typedef PocketErrorBuilder =
+    Widget Function(BuildContext context, Object error, VoidCallback retry);
+
 /// Standalone Flutter entry point. Its only page is the JS rendering surface.
 /// Use [PocketGuest] inside an existing MaterialApp instead.
 final class PocketApp extends StatelessWidget {
   const PocketApp({
     super.key,
     required this.config,
+    this.session,
+    this.launchPolicy = PocketLaunchPolicy.cacheFirst,
     this.active = true,
     this.backgroundColor = const Color(0xFF000000),
     this.loadingBuilder,
+    this.errorBuilder,
+    this.onFirstFrame,
     this.viewportReferenceWidth,
   });
   final PocketAppConfig config;
+
+  /// Optional externally-managed [PocketSession] (for example from
+  /// `PocketSessionPool`). When supplied, [PocketApp] attaches without
+  /// disposing the session on unmount and renders synchronously when ready.
+  final PocketSession? session;
+
+  /// Package admission policy used when this widget initializes a session.
+  final PocketLaunchPolicy launchPolicy;
   final bool active;
   final Color backgroundColor;
 
@@ -33,6 +49,13 @@ final class PocketApp extends StatelessWidget {
   /// quiet until its first PocketView frame. Errors remain visible.
   final PocketLoadingBuilder? loadingBuilder;
 
+  /// Optional host-owned error surface receiving the failure and a `retry`
+  /// callback that clears failure state and re-runs initialization.
+  final PocketErrorBuilder? errorBuilder;
+
+  /// Called after the real [PocketView] reports its first ready frame.
+  final VoidCallback? onFirstFrame;
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -43,9 +66,13 @@ final class PocketApp extends StatelessWidget {
       backgroundColor: Colors.transparent,
       body: PocketGuest(
         config: config,
+        session: session,
+        launchPolicy: launchPolicy,
         active: active,
         backgroundColor: backgroundColor,
         loadingBuilder: loadingBuilder,
+        errorBuilder: errorBuilder,
+        onFirstFrame: onFirstFrame,
         viewportReferenceWidth: viewportReferenceWidth,
       ),
     ),
@@ -60,12 +87,25 @@ final class PocketGuest extends StatelessWidget {
   const PocketGuest({
     super.key,
     required this.config,
+    this.session,
+    this.launchPolicy = PocketLaunchPolicy.cacheFirst,
     this.active = true,
     this.backgroundColor,
     this.loadingBuilder,
+    this.errorBuilder,
+    this.onFirstFrame,
     this.viewportReferenceWidth,
   });
   final PocketAppConfig config;
+
+  /// Optional externally-managed [PocketSession] (for example from
+  /// `PocketSessionPool`). When supplied, [PocketGuest] attaches without
+  /// disposing the session on unmount and mounts [PocketView] synchronously on
+  /// Frame 0 whenever `session.ready == true`.
+  final PocketSession? session;
+
+  /// Package admission policy used when this widget initializes a session.
+  final PocketLaunchPolicy launchPolicy;
   final bool active;
   final Color? backgroundColor;
 
@@ -80,13 +120,24 @@ final class PocketGuest extends StatelessWidget {
   /// quiet until its first PocketView frame. Errors remain visible.
   final PocketLoadingBuilder? loadingBuilder;
 
+  /// Optional host-owned error surface receiving the failure and a `retry`
+  /// callback that clears failure state and re-runs initialization.
+  final PocketErrorBuilder? errorBuilder;
+
+  /// Called after the real [PocketView] reports its first ready frame.
+  final VoidCallback? onFirstFrame;
+
   @override
   Widget build(BuildContext context) => _PocketGuestSession(
     key: ValueKey<String>(config.appId),
     config: config,
+    session: session,
+    launchPolicy: launchPolicy,
     active: active,
     backgroundColor: backgroundColor,
     loadingBuilder: loadingBuilder,
+    errorBuilder: errorBuilder,
+    onFirstFrame: onFirstFrame,
     viewportReferenceWidth: viewportReferenceWidth,
   );
 }
@@ -129,6 +180,8 @@ final class PocketGuestSession extends StatefulWidget {
     this.preserveCompositorDisplayGeometry = false,
     this.enableSceneCapture = false,
     this.loadingBuilder,
+    this.launchPolicy,
+    this.errorBuilder,
   });
   final PocketAppConfig config;
   final PocketHostSurfaceBuilder? hostSurfaceBuilder;
@@ -169,6 +222,12 @@ final class PocketGuestSession extends StatefulWidget {
   /// its PocketView and never disposes the Session.
   final PocketSession? session;
 
+  /// Optional package admission policy forwarded to `session.initialize`.
+  final PocketLaunchPolicy? launchPolicy;
+
+  /// Optional custom error builder receiving `(context, error, retry)`.
+  final PocketErrorBuilder? errorBuilder;
+
   /// Called after the real PocketView reports its first ready frame.
   final VoidCallback? onFirstFrame;
 
@@ -206,15 +265,44 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
       _effectiveActive = true;
     }
     created.addListener(_changed);
-    unawaited(
-      created.initialize().catchError((Object error) {
-        created.removeListener(_changed);
-        if (ownsCreated) created.dispose();
-        if (mounted && identical(session, created)) {
-          setState(() => startupError = error);
-        }
-      }),
-    );
+    if (supplied == null || (!supplied.ready && supplied.failure == null)) {
+      unawaited(
+        created.initialize(launchPolicy: widget.launchPolicy).catchError((
+          Object error,
+        ) {
+          if (ownsCreated) {
+            created.removeListener(_changed);
+            created.dispose();
+          }
+          if (mounted && identical(session, created)) {
+            setState(() => startupError = error);
+          }
+        }),
+      );
+    }
+  }
+
+  void _retry() {
+    if (!mounted) return;
+    setState(() {
+      startupError = null;
+      _firstFrameGeneration = null;
+    });
+    if (_ownsSession) {
+      session.removeListener(_changed);
+      session.dispose();
+      _startSession();
+    } else {
+      unawaited(
+        session.retryInitialize(launchPolicy: widget.launchPolicy).catchError((
+          Object error,
+        ) {
+          if (mounted) {
+            setState(() => startupError = error);
+          }
+        }),
+      );
+    }
   }
 
   @override
@@ -309,20 +397,60 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
     final error = startupError ?? session.failure;
     final epoch = session.generation;
     if (error != null) {
+      final errorBuilder = widget.errorBuilder;
+      if (errorBuilder != null) {
+        return errorBuilder(context, error, _retry);
+      }
       final background = widget.backgroundColor;
       final isRuntimeFailure =
           startupError == null && (_firstFrameGeneration == epoch || session.ready);
       final errorTitle = isRuntimeFailure ? 'Pocket 运行异常' : 'Pocket 启动失败';
+      final foreground = background == null
+          ? null
+          : background.computeLuminance() > 0.179
+          ? Colors.black
+          : Colors.white;
+      final buttonForeground = foreground ?? Colors.white;
+      final buttonBackground = foreground == Colors.black
+          ? const Color(0x1F000000)
+          : const Color(0xFF1F2937);
       return Center(
-        child: SelectableText(
-          '$errorTitle：$error',
-          style: background == null
-              ? null
-              : TextStyle(
-                  color: background.computeLuminance() > 0.179
-                      ? Colors.black
-                      : Colors.white,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SelectableText(
+              '$errorTitle：$error',
+              style: foreground == null ? null : TextStyle(color: foreground),
+            ),
+            const SizedBox(height: 12),
+            Semantics(
+              button: true,
+              label: 'Retry',
+              child: GestureDetector(
+                key: const ValueKey<String>('pocket-error-retry'),
+                onTap: _retry,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: buttonBackground,
+                    borderRadius: const BorderRadius.all(Radius.circular(8)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      'Retry',
+                      style: TextStyle(
+                        color: buttonForeground,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -366,7 +494,7 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
       );
     }
     return PocketView(
-      key: ValueKey(epoch),
+      key: ValueKey<String>('${identityHashCode(session)}-$epoch'),
       controller: session.controller,
       recordingFactory: config.recordingFactory,
       memoryLimits: session.memoryLimits,

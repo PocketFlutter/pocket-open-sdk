@@ -159,6 +159,7 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
     final headers = startOffset > 0
         ? <String, dynamic>{'Range': 'bytes=$startOffset-'}
         : null;
+    final redacted = _redactUpdateUri(uri);
     late Response<ResponseBody> response;
     try {
       response = await _guard(
@@ -174,6 +175,7 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
         cancellation,
         requestTimeout,
         'HTTP request timeout',
+        failedUrl: redacted,
       );
     } catch (firstError) {
       if (_ownsDio && !_closed && _isDeadLocalProxyError(firstError, uri)) {
@@ -202,6 +204,7 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
             cancellation,
             requestTimeout,
             'HTTP request timeout',
+            failedUrl: redacted,
           );
         } catch (_) {
           settled = true;
@@ -228,8 +231,10 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
       body?.close();
       _resetDio();
       throw PocketPackageException(
-        'HTTP $statusCode for $uri',
+        'HTTP $statusCode for $redacted',
         code: 'http',
+        httpStatus: statusCode,
+        failedUrl: redacted,
       );
     }
     final declaredLength = body.contentLength;
@@ -268,13 +273,15 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
     Uri uri,
     PocketCancellationToken cancellation,
   ) async* {
+    final redacted = _redactUpdateUri(uri);
     final iterator = StreamIterator<List<int>>(responseBody.stream);
     try {
       while (await _guard(
         iterator.moveNext(),
         cancellation,
         bodyTimeout,
-        'HTTP body timeout for $uri',
+        'HTTP body timeout for $redacted',
+        failedUrl: redacted,
       )) {
         yield iterator.current;
       }
@@ -293,8 +300,9 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
     Future<T> operation,
     PocketCancellationToken cancellation,
     Duration timeout,
-    String message,
-  ) {
+    String message, {
+    String? failedUrl,
+  }) {
     final result = Completer<T>();
     late final Timer timer;
     void finishValue(T value) {
@@ -311,7 +319,11 @@ final class DioPocketUpdateTransport implements ResumablePocketUpdateTransport {
 
     timer = Timer(timeout, () {
       finishError(
-        PocketPackageException(message, code: 'http-timeout'),
+        PocketPackageException(
+          message,
+          code: 'http-timeout',
+          failedUrl: failedUrl,
+        ),
         StackTrace.current,
       );
     });
@@ -485,3 +497,59 @@ final class _ResolvedResourceTarget {
   final bool isPak;
   final String id;
 }
+
+/// Telemetry emitted when `PocketUpdateMode.auto` falls back from a missing or
+/// transport-failed bundle archive download to verified granular blob downloads.
+final class PocketBundleFallbackEvent {
+  const PocketBundleFallbackEvent({
+    required this.bundleUrl,
+    required this.errorCode,
+    required this.reason,
+    required this.appId,
+    required this.version,
+    required this.build,
+    this.httpStatus,
+  });
+
+  final String bundleUrl;
+  final int? httpStatus;
+  final String errorCode;
+  final String reason;
+  final String appId;
+  final String version;
+  final int build;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'bundleUrl': bundleUrl,
+    if (httpStatus != null) 'httpStatus': httpStatus,
+    'errorCode': errorCode,
+    'reason': reason,
+    'appId': appId,
+    'version': version,
+    'build': build,
+  };
+}
+
+typedef PocketBundleFallbackCallback =
+    void Function(PocketBundleFallbackEvent event);
+
+String _redactUpdateUri(Uri uri) {
+  if (uri.hasAuthority) {
+    return Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+    ).toString();
+  }
+  return Uri(path: uri.path).toString();
+}
+
+String _sanitizeUpdateText(String input) => input.replaceAllMapped(
+  RegExp(r'https?://[^\s\)\],;]+'),
+  (match) {
+    final raw = match.group(0)!;
+    final parsed = Uri.tryParse(raw);
+    return parsed == null ? raw : _redactUpdateUri(parsed);
+  },
+);

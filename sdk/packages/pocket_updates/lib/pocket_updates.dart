@@ -7,6 +7,7 @@ export 'package:pocket_bridge/pocket_bridge.dart'
         PocketAdmittedVersion,
         PocketArchiveExtractor,
         PocketCancellationToken,
+        PocketPackageErrorStage,
         PocketPackageException,
         PocketPackageFormatException,
         PocketPackagePreparationProgress,

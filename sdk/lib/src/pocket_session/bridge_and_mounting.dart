@@ -639,4 +639,102 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     }
   }
 
+  PocketOpenTrace _beginOpenTraceImpl({
+    String? requestId,
+    String environment = 'prod',
+    String accountId = '',
+    PocketLaunchKind? launchKind,
+    String? hostVersion,
+    bool cacheHit = false,
+  }) {
+    final trace = PocketOpenTrace(
+      requestId: requestId,
+      environment: environment,
+      appId: appId,
+      accountId: accountId,
+      launchKind: launchKind ?? PocketLaunchKind.coldInstall,
+      hostVersion: hostVersion,
+      actualBuild: ready ? (active?.build ?? _embeddedBuild) : null,
+      cacheHit: cacheHit,
+    );
+    _activeOpenTrace = trace;
+    _launchKindExplicit = launchKind != null;
+    return trace;
+  }
+
+  void _markInteractiveImpl({
+    String source = 'session.interactive',
+    DateTime? at,
+  }) {
+    if (_disposed) return;
+    final trace = _activeOpenTrace;
+    final alreadyInteractive = trace?.interactiveAt != null;
+    trace?.markInteractive(at: at);
+    if (!alreadyInteractive) {
+      config.diagnostics?.recordSessionLog(
+        appId: appId,
+        generation: generation,
+        tag: 'session.interactive',
+        message: 'Session generation $generation interactive ($source)',
+        revision: active?.build ?? _embeddedBuild,
+        data: _traceLogData(trace),
+      );
+      if (!_disposed) _notifySessionChanged();
+    }
+  }
+
+  Map<String, Object?>? _traceLogData(PocketOpenTrace? trace) {
+    if (trace == null) return null;
+    return <String, Object?>{
+      'requestId': trace.requestId,
+      'environment': trace.environment,
+      'accountId': trace.accountId,
+      'launchKind': trace.launchKind.name,
+      'cacheHit': trace.cacheHit,
+      if (trace.actualBuild != null) 'actualBuild': trace.actualBuild,
+      if (trace.timeToFirstFrame != null)
+        'timeToFirstFrameMs': trace.timeToFirstFrame!.inMilliseconds,
+      if (trace.timeToInteractive != null)
+        'timeToInteractiveMs': trace.timeToInteractive!.inMilliseconds,
+    };
+  }
+
+  void _recordInitFailure(Object error) {
+    if (_disposed) return;
+    failure ??= error;
+    lastError ??= '$error';
+    if (stage != 'error') stage = 'error';
+    _busy = false;
+    _activeOpenTrace?.markFailure(stage: stage, error: error);
+    _notifySessionChanged();
+  }
+
+  Future<void> _retryInitializeImpl({PocketLaunchPolicy? launchPolicy}) {
+    if (_disposed) return Future<void>.error(StateError('Session is closed'));
+    if (ready && failure == null) return Future<void>.value();
+    _healthTimer?.cancel();
+    _startupTimer?.cancel();
+    _mountTimer?.cancel();
+    _download?.cancel();
+    _download = null;
+    _updates?.dispose();
+    _updates = null;
+    failure = null;
+    lastError = null;
+    ready = false;
+    _firstFrameReady = false;
+    active = null;
+    _candidate = null;
+    stage = 'initializing';
+    _busy = true;
+    _initializeFuture = null;
+    _activeOpenTrace = null;
+    _launchKindExplicit = false;
+    // Evict cached metadata/manifest asset futures so a retry after an asset
+    // bundle failure reloads fresh data instead of replaying a cached error.
+    rootBundle.evict(config.metadataAsset);
+    rootBundle.evict(config.manifestAsset);
+    _notifySessionChanged();
+    return initialize(launchPolicy: launchPolicy ?? _launchPolicy);
+  }
 }

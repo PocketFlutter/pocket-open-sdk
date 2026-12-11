@@ -185,6 +185,8 @@ extension _PocketViewStateStartupAndRuntime on _PocketViewState {
         captureOffscreenScene: _capturePocketViewOffscreenScene,
         refreshHostFonts: _refreshHostFontsNow,
         textLayoutCacheStats: () => _textLayoutCache.stats,
+        videoDiagnosticsSnapshot: _currentVideoDiagnosticsSnapshot,
+        lastVideoErrorSummary: _currentLastVideoErrorSummary,
       );
       // Re-publish any source that was updated before the runtime finished
       // loading (keyboard or external provider). A neutral source does not

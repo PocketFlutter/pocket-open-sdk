@@ -399,28 +399,48 @@ final class PocketCanvasPainter extends CustomPainter {
           }
         case PocketTextOp():
           final lines = op.text.split('\n');
+          final quantizedSize = quantizePocketFontSize(op.size);
           // Canvas textBaseline "top" anchors to the em box. The guest box
           // height controls only line advance.
           final lineAdvance = op.height > 0
               ? op.height / lines.length
-              : (op.size * 1.2).ceilToDouble();
+              : (quantizedSize * 1.2);
           final slot = op.fontSlot;
           final hasHostSlot =
               slot != null && slot >= 0 && slot < pocketHostFontSlotCount;
-          final textStyle = pocketTextStyleForSlot(
-            slot: slot,
-            fontSize: op.size,
-            color: Color(op.color),
-            fontFamilyFallback: fontFamilyFallback,
-            height: hasHostSlot ? null : 1.0,
-            letterSpacing: op.tracking,
-          );
           final double? slotLineHeight = hasHostSlot
               ? PocketHostFontMetrics.forFallback(
                     fontFamilyFallback,
                   ).lineHeights[slot] *
-                  (op.size / pocketFontSizeForSlot(slot))
+                  (quantizedSize / pocketFontSizeForSlot(slot))
               : null;
+          final hasCustomFontSize =
+              hasHostSlot &&
+              (quantizedSize - pocketFontSizeForSlot(slot)).abs() > 1e-4;
+          final hasExplicitLineHeight =
+              hasHostSlot &&
+              op.height > 0 &&
+              slotLineHeight != null &&
+              (lineAdvance - slotLineHeight).abs() > 0.05;
+          final useExactLineBox = hasCustomFontSize || hasExplicitLineHeight;
+          final quantizedLineAdvance =
+              (lineAdvance * pocketFontSizeQuantizationStep).roundToDouble() /
+              pocketFontSizeQuantizationStep;
+          final textStyle = pocketTextStyleForSlot(
+            slot: slot,
+            fontSize: quantizedSize,
+            color: Color(op.color),
+            fontFamilyFallback: fontFamilyFallback,
+            height: !hasHostSlot
+                ? 1.0
+                : (useExactLineBox && quantizedLineAdvance > 0
+                    ? quantizedLineAdvance / quantizedSize
+                    : null),
+            leadingDistribution: useExactLineBox
+                ? TextLeadingDistribution.even
+                : null,
+            letterSpacing: op.tracking,
+          );
           TextPainter layoutLine(String value) =>
               textLayoutCache?.obtain(
                 text: value,
@@ -457,9 +477,13 @@ final class PocketCanvasPainter extends CustomPainter {
               // Match the natural font metrics measured by PocketHostFontMetrics
               // (without height: 1.0 baseline compression on CJK faces) and
               // optically center pure-Latin runs whose natural height is shorter
-              // than the mixed Latin+CJK slot line height.
+              // than the mixed Latin+CJK slot line height. Continuous fontSize
+              // and explicit lineHeight paths already distribute half-leading
+              // evenly via TextLeadingDistribution.even inside TextPainter.
               final verticalOffset =
-                  slotLineHeight != null && slotLineHeight > text.height
+                  !useExactLineBox &&
+                      slotLineHeight != null &&
+                      slotLineHeight > text.height
                   ? (slotLineHeight - text.height) * 0.30
                   : 0.0;
               text.paint(

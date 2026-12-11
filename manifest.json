@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.45",
+  "sdkVersion": "0.1.46",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -41,28 +41,28 @@
   "nativeBinaries": [
     {
       "path": "sdk/packages/pocket_flutter/android/src/main/jniLibs/arm64-v8a/libpocket_flutter.so",
-      "bytes": 2670592,
-      "sha256": "db7c7a7cd48c02c9c58dbfa5cdf1152201affd1febacf639078156a5806062d2"
+      "bytes": 2685096,
+      "sha256": "50f21b32d58c41f47ed43a6dba8d1a059300bb29240cc09f73430e3020b08088"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/Info.plist",
       "bytes": 1141,
-      "sha256": "b72a0e59604b7a961ba62875692bbedbd15d7503f49e0cc140d6121ca4a01752"
+      "sha256": "a647c13fce833a014efa658d325622887ea3726f2c7a15c40333d0bc4e0036c8"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 15225552,
-      "sha256": "1bf9cb7102ae17169f2026915ef41e40e6dd783a16fc123fc398592a36a7928e"
+      "bytes": 15259144,
+      "sha256": "c5b130af0e1fd0d01aa766464f4f67e6a5670a8a8c2c01035c771d0dc0c0cd78"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 15227984,
-      "sha256": "52ba7418593bdc764668f5173ad86c2c227d17dbc4ccff8013c95464716a1a4f"
+      "bytes": 15261472,
+      "sha256": "0b69387086e98c5b87af931ace13940831d8ec51be17e5bcf702e37b92a86ff6"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 15421608,
-      "sha256": "b2978baa9040f8ef73ccb768c0a639460280cbbe6a47d465c5d9388c27c6c678"
+      "bytes": 15455200,
+      "sha256": "76317c716b07ae53ed46d593fff8e78a1e37acf55a91313cc8d8e21bd147e25e"
     }
   ]
 }

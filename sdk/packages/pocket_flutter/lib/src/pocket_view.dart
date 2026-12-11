@@ -55,6 +55,7 @@ part 'pocket_view/state_frame_and_tick.dart';
 part 'pocket_view/state_display_and_safe_area.dart';
 part 'pocket_view/state_resources_and_meshes.dart';
 part 'pocket_view/state_video_playback.dart';
+part 'pocket_view/state_video_diagnostics.dart';
 part 'pocket_view/state_css_and_text_style.dart';
 part 'pocket_view/state_text_input.dart';
 part 'pocket_view/state_events_and_pointer.dart';
@@ -92,46 +93,32 @@ debugOnPocketFrameStageAttribution;
 @visibleForTesting
 Duration? debugPocketFirstFrameResourceTimeoutOverride;
 
+@visibleForTesting
+Duration? debugPocketSwapResourceBarrierTimeoutOverride;
+
 class _PocketViewState extends State<PocketView>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static final PocketDisplayGeometrySource _defaultDisplayGeometry =
       PocketDisplayGeometryChannel();
 
   static const int _maxPointerSlots = 8;
-
   static const int _duplexPointerMessageType = 1;
-
   static const int _duplexPointerDown = 1;
-
   static const int _duplexPointerMove = 2;
-
   static const int _duplexPointerUp = 3;
-
   static const int _duplexPointerCancel = 4;
-
   static const int _maxVideoDiagnostics = 64;
-
   static const int _maxVideoPlaybackCommands = 128;
-
   static const int _maxVideoFailureEntries = 128;
-
   static const int _maxVideoRetiredIds = 128;
-
   static const int _maxVideoIdLength = 128;
-
   static const int _maxVideoRequestIdLength = 128;
-
   static const int _maxVideoTokenLength = 128;
-
   static const int _canvasBlockSize = 32;
-
   static const String _defaultSourceAsset = 'assets/app.js';
-
   static const String _defaultBytecodeAsset = 'assets/app.qjbc';
-
   static const String _defaultBytecodeMetadataAsset =
       'assets/app.bytecode.json';
-
   static const String _defaultPakAsset = 'assets/app.pak';
 
   static final Map<LogicalKeyboardKey, int> _defaultKeyboardButtonMap =
@@ -245,6 +232,12 @@ class _PocketViewState extends State<PocketView>
   final Map<String, String> _videoFailureAssets = <String, String>{};
 
   final Map<String, String> _videoAssets = <String, String>{};
+
+  final Map<String, String> _videoSourceKinds = <String, String>{};
+
+  int _swapFrameGeneration = 0;
+
+  final Set<String> _deferredReleasedImages = <String>{};
 
   final Map<String, String> _loadingVideoAssets = <String, String>{};
 
@@ -887,6 +880,8 @@ class _PocketViewState extends State<PocketView>
     _videoPlaybackPumps.clear();
     _videoPlaybackPumpVideos.clear();
     _videoAssets.clear();
+    _videoSourceKinds.clear();
+    _deferredReleasedImages.clear();
     final videos = _videos.values.toList(growable: false);
     _videos.clear();
     for (final id in retiringVideoIds) {

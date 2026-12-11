@@ -13,6 +13,22 @@ typedef PocketPluginFactory =
 /// A fresh provider is owned and closed by each native guest generation.
 typedef PocketOffloadProviderFactory = PocketOffloadProvider Function();
 
+/// Package admission policy used when initializing or opening a [PocketSession].
+enum PocketLaunchPolicy {
+  /// Admits a verified local or cached package immediately when available and
+  /// checks for signed remote updates in the background. Remote-only cold
+  /// starts without a local cache still wait for signed package download.
+  cacheFirst,
+
+  /// Checks and downloads the latest signed package from the remote update
+  /// source before opening when updates are configured.
+  networkFirst,
+
+  /// Admits only a verified local or embedded package without blocking on
+  /// remote network requests.
+  cacheOnly,
+}
+
 /// App-specific identity and admission policy, separate from the reusable host.
 final class PocketAppConfig {
   const PocketAppConfig({

@@ -7,17 +7,23 @@ import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
 
 /// The capability names exported by the platform experience providers.
 ///
-/// URL ingress is deliberately a separate provider from system UI and
-/// haptics. A trusted consumer must explicitly construct
+/// URL ingress is deliberately a separate provider from system UI, orientation,
+/// and haptics. A trusted consumer must explicitly construct
 /// [PocketDeepLinkPlugin] with one custom URL scheme before the three links
 /// capabilities are present.
 
+part 'platform_plugin/display_mode_controller.dart';
+part 'platform_plugin/display_mode_types.dart';
+part 'platform_plugin/platform_parsing.dart';
 part 'platform_plugin/plugins_and_transport.dart';
+part 'platform_plugin/schemas.dart';
+part 'platform_plugin/screenshot_plugin.dart';
 
 final class _UriStamp {
   const _UriStamp(this.uri, this.atMicroseconds);
@@ -41,13 +47,18 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
     Iterable<String>? deepLinkSchemes,
     PocketPlatformTransport? transport,
     PocketPlatformUi? ui,
+    PocketPlatformDisplayUi? displayUi,
     PocketPlatformClock? clock,
     this.hapticMinInterval = const Duration(milliseconds: 80),
+    Duration defaultOrientationTimeout = const Duration(milliseconds: 1500),
+    PocketPlatformViewport? Function()? viewportProvider,
+    Stream<PocketPlatformViewport>? viewportStream,
+    Future<void> Function()? waitNextFrame,
     this.deepLinkDedupeWindow = const Duration(milliseconds: 250),
     this.maxDeepLinkEvents = 32,
   }) : _includeExperience = includeExperience,
        _includeLinks = includeLinks,
-       this.deepLinkSchemes = _resolveSchemes(
+       deepLinkSchemes = _resolveDeepLinkSchemes(
          includeLinks,
          deepLinkScheme,
          deepLinkSchemes,
@@ -76,6 +87,17 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
         'must be positive',
       );
     }
+    if (_includeExperience) {
+      _displayMode = _DisplayModeController(
+        ownerToken: _systemUiOwnerToken,
+        displayUi: displayUi ?? const FlutterPocketPlatformDisplayUi(),
+        defaultOrientationTimeout: defaultOrientationTimeout,
+        reapplySystemUiStyleIfOwned: _reapplySystemUiStyleIfTopOwner,
+        viewportProvider: viewportProvider,
+        viewportStream: viewportStream,
+        waitNextFrame: waitNextFrame,
+      );
+    }
   }
 
   final String pluginId;
@@ -94,6 +116,7 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
   final Queue<String> _recentUris = Queue<String>();
   final Queue<_UriStamp> _recentUriEvents = Queue<_UriStamp>();
   final Object _systemUiOwnerToken = Object();
+  _DisplayModeController? _displayMode;
   String? _initialUri;
   String? _latestUri;
   int? _lastHapticAtMicroseconds;
@@ -111,13 +134,28 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
   String? get deepLinkScheme =>
       deepLinkSchemes.isEmpty ? null : deepLinkSchemes.first;
 
+  bool get isOrientationTransitionInProgress =>
+      _displayMode?.isOrientationTransitionInProgress ?? false;
+
+  void reportViewportMetrics(
+    double width,
+    double height, {
+    String? orientation,
+  }) {
+    _displayMode?.reportViewportMetrics(
+      width,
+      height,
+      orientation: orientation,
+    );
+  }
+
   @override
   PocketPluginDescriptor get descriptor => PocketPluginDescriptor(
     id: pluginId,
     version: '1.0.0',
     description: _includeLinks
         ? 'Trusted opt-in URL ingress provider'
-        : 'Trusted Flutter system UI and haptics provider',
+        : 'Trusted Flutter system UI, orientation, and haptics provider',
     limits: const PocketPluginLimits(
       maxConcurrentRequests: 4,
       maxActiveStreams: 1,
@@ -125,60 +163,10 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       maxStreamEvents: 256,
       maxStreamEventBytes: 8 * 1024,
     ),
-    capabilities: <String, PocketPluginCapability>{
-      if (_includeExperience)
-        PocketPlatformCapabilities.systemUiSet: const PocketPluginCapability(
-          name: PocketPlatformCapabilities.systemUiSet,
-          kind: PocketCapabilityKind.request,
-          description:
-              'Apply an explicitly requested Flutter system overlay style',
-          schema: PocketPluginCapabilitySchema(
-            parameters: _systemUiParamsSchema,
-            result: _systemUiResultSchema,
-          ),
-        ),
-      if (_includeExperience)
-        PocketPlatformCapabilities.hapticsPerform: const PocketPluginCapability(
-          name: PocketPlatformCapabilities.hapticsPerform,
-          kind: PocketCapabilityKind.request,
-          description: 'Perform one bounded Flutter haptic feedback operation',
-          schema: PocketPluginCapabilitySchema(
-            parameters: _hapticParamsSchema,
-            result: _hapticResultSchema,
-          ),
-        ),
-      if (_includeLinks)
-        PocketPlatformCapabilities.linksInitial: const PocketPluginCapability(
-          name: PocketPlatformCapabilities.linksInitial,
-          kind: PocketCapabilityKind.request,
-          description: 'Read the first URL received since link opt-in',
-          schema: PocketPluginCapabilitySchema(
-            parameters: _emptyParamsSchema,
-            result: _linkResultSchema,
-          ),
-        ),
-      if (_includeLinks)
-        PocketPlatformCapabilities.linksLatest: const PocketPluginCapability(
-          name: PocketPlatformCapabilities.linksLatest,
-          kind: PocketCapabilityKind.request,
-          description: 'Read the latest URL received',
-          schema: PocketPluginCapabilitySchema(
-            parameters: _emptyParamsSchema,
-            result: _linkResultSchema,
-          ),
-        ),
-      if (_includeLinks)
-        PocketPlatformCapabilities.linksEvents: const PocketPluginCapability(
-          name: PocketPlatformCapabilities.linksEvents,
-          kind: PocketCapabilityKind.stream,
-          description:
-              'Receive URL events with short duplicate-callback coalescing',
-          schema: PocketPluginCapabilitySchema(
-            parameters: _emptyParamsSchema,
-            streamItem: _linkEventSchema,
-          ),
-        ),
-    },
+    capabilities: _platformPluginCapabilities(
+      includeExperience: _includeExperience,
+      includeLinks: _includeLinks,
+    ),
   );
 
   /// The current bounded URL event/snapshot history kept by Dart.
@@ -192,6 +180,14 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       context.registerRequest(
         PocketPlatformCapabilities.systemUiSet,
         _setSystemUi,
+      );
+      context.registerRequest(
+        PocketPlatformCapabilities.systemUiSetMode,
+        _setSystemUiMode,
+      );
+      context.registerRequest(
+        PocketPlatformCapabilities.orientationSet,
+        _setOrientation,
       );
       context.registerRequest(
         PocketPlatformCapabilities.hapticsPerform,
@@ -247,6 +243,7 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       await _disableNativeLinks();
     }
     if (_includeExperience) {
+      _displayMode?.deactivate();
       _restoreSystemUi();
       _lastHapticAtMicroseconds = null;
     }
@@ -261,7 +258,10 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       await _waitForLinksActivation();
       await _disableNativeLinks();
     }
-    if (_includeExperience) _restoreSystemUi();
+    if (_includeExperience) {
+      await _displayMode?.dispose();
+      _restoreSystemUi();
+    }
     await _deepLinkEvents.close();
   }
 
@@ -274,7 +274,7 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       return <String, dynamic>{'applied': false, 'reset': true};
     }
     final owner = _claimSystemUi();
-    final style = _styleFrom(styleParams, base: owner.style);
+    final style = _styleFromParams(styleParams, base: owner.style);
     owner.style = style;
     if (!_isTopSystemUiOwner(owner)) {
       return <String, dynamic>{'applied': false, 'queued': true};
@@ -287,6 +287,12 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       rethrow;
     }
   }
+
+  Future<Object?> _setSystemUiMode(Map<String, dynamic> params) =>
+      _displayMode!.setSystemUiMode(params);
+
+  Future<Object?> _setOrientation(Map<String, dynamic> params) =>
+      _displayMode!.setOrientation(params);
 
   Future<Object?> _performHaptic(Map<String, dynamic> params) async {
     final rawType = params['type'] ?? params['kind'];
@@ -322,7 +328,7 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
         !_holdsLinksOwner) {
       return null;
     }
-    final uri = _extractUri(arguments);
+    final uri = _extractDeepLinkUri(arguments);
     if (uri != null) _rememberUri(uri);
     return null;
   }
@@ -388,14 +394,9 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
       // channel was already torn down.
     }
     try {
-      // Revoke even when Dart never completed configureDeepLinks: native may
-      // have retained a statically opted-in cold URL before this provider was
-      // activated. This closes that preconfiguration window as well as the
-      // normal warm callback path.
       await _transport.invoke('disableDeepLinks');
     } catch (_) {
-      // Deactivation must still revoke the Dart-side handler if native is
-      // already gone (for example after an engine detach).
+      // Deactivation must still revoke the Dart-side handler if native is gone.
     }
     _nativeLinksConfigured = false;
     _clearLinkState();
@@ -417,13 +418,17 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
         return;
       }
       _nativeLinksConfigured = true;
-      final initial = _extractUri(await _transport.invoke('getInitialLink'));
+      final initial = _extractDeepLinkUri(
+        await _transport.invoke('getInitialLink'),
+      );
       if (!_isLiveLinksGeneration(generation)) {
         await _abortLinksActivation(configureAttempted: true);
         return;
       }
       if (initial != null) _rememberUri(initial, emit: false);
-      final latest = _extractUri(await _transport.invoke('getLatestLink'));
+      final latest = _extractDeepLinkUri(
+        await _transport.invoke('getLatestLink'),
+      );
       if (!_isLiveLinksGeneration(generation)) {
         await _abortLinksActivation(configureAttempted: true);
         return;
@@ -459,8 +464,7 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
     try {
       await pending;
     } catch (_) {
-      // The caller that activated the provider receives the original error;
-      // teardown only needs to wait until its native cleanup has completed.
+      // Teardown only waits until native cleanup has completed.
     }
   }
 
@@ -519,6 +523,13 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
   bool _isTopSystemUiOwner(_SystemUiOwner owner) =>
       _systemUiOwners.isNotEmpty && identical(_systemUiOwners.last, owner);
 
+  Future<void> _reapplySystemUiStyleIfTopOwner() async {
+    if (_systemUiOwners.isEmpty) return;
+    final top = _systemUiOwners.last;
+    if (!identical(top.token, _systemUiOwnerToken)) return;
+    await _ui.setSystemUi(top.style);
+  }
+
   void _restoreSystemUi() {
     final index = _systemUiOwners.indexWhere(
       (owner) => identical(owner.token, _systemUiOwnerToken),
@@ -536,173 +547,4 @@ final class _PocketPlatformPluginCore extends PocketPlugin {
     _systemUiBaseStyle = null;
     unawaited(removed.ui.setSystemUi(base));
   }
-
-  SystemUiOverlayStyle _styleFrom(
-    Map<String, dynamic> params, {
-    required SystemUiOverlayStyle base,
-  }) {
-    final current = base;
-    return current.copyWith(
-      statusBarColor: _color(params, 'statusBarColor'),
-      systemNavigationBarColor: _color(
-        params,
-        'systemNavigationBarColor',
-        alternate: 'navigationBarColor',
-      ),
-      systemNavigationBarDividerColor: _color(
-        params,
-        'systemNavigationBarDividerColor',
-        alternate: 'navigationBarDividerColor',
-      ),
-      statusBarBrightness: _brightness(params, 'statusBarBrightness'),
-      statusBarIconBrightness: _brightness(params, 'statusBarIconBrightness'),
-      systemNavigationBarIconBrightness: _brightness(
-        params,
-        'systemNavigationBarIconBrightness',
-        alternate: 'navigationBarIconBrightness',
-      ),
-      systemStatusBarContrastEnforced: _bool(
-        params,
-        'systemStatusBarContrastEnforced',
-        alternate: 'statusBarContrastEnforced',
-      ),
-      systemNavigationBarContrastEnforced: _bool(
-        params,
-        'systemNavigationBarContrastEnforced',
-        alternate: 'navigationBarContrastEnforced',
-      ),
-    );
-  }
-
-  static ui.Color? _color(
-    Map<String, dynamic> params,
-    String key, {
-    String? alternate,
-  }) {
-    final value = params.containsKey(key)
-        ? params[key]
-        : (alternate == null ? null : params[alternate]);
-    if (value == null) return null;
-    if (value is! num || !value.isFinite || value != value.round()) {
-      throw PocketCapabilityException(
-        'invalid_argument',
-        '$key must be an integer ARGB color',
-      );
-    }
-    final intValue = value.toInt();
-    if (intValue < 0 || intValue > 0xffffffff) {
-      throw PocketCapabilityException(
-        'invalid_argument',
-        '$key must be between 0 and 0xffffffff',
-      );
-    }
-    return ui.Color(intValue);
-  }
-
-  static ui.Brightness? _brightness(
-    Map<String, dynamic> params,
-    String key, {
-    String? alternate,
-  }) {
-    final value = params.containsKey(key)
-        ? params[key]
-        : (alternate == null ? null : params[alternate]);
-    if (value == null) return null;
-    if (value is! String) {
-      throw PocketCapabilityException(
-        'invalid_argument',
-        '$key must be "light" or "dark"',
-      );
-    }
-    switch (value.toLowerCase()) {
-      case 'light':
-        return ui.Brightness.light;
-      case 'dark':
-        return ui.Brightness.dark;
-      default:
-        throw PocketCapabilityException(
-          'invalid_argument',
-          '$key must be "light" or "dark"',
-        );
-    }
-  }
-
-  static bool? _bool(
-    Map<String, dynamic> params,
-    String key, {
-    String? alternate,
-  }) {
-    final value = params.containsKey(key)
-        ? params[key]
-        : (alternate == null ? null : params[alternate]);
-    if (value == null) return null;
-    if (value is! bool) {
-      throw PocketCapabilityException(
-        'invalid_argument',
-        '$key must be a boolean',
-      );
-    }
-    return value;
-  }
-
-  static String? _extractUri(Object? value) {
-    if (value is String && value.trim().isNotEmpty) return value.trim();
-    if (value is Map) {
-      final uri = value['uri'] ?? value['url'];
-      if (uri is String && uri.trim().isNotEmpty) return uri.trim();
-    }
-    return null;
-  }
-
-  static String _validateScheme(String? value) {
-    final scheme = value ?? '';
-    const forbidden = <String>{
-      'http',
-      'https',
-      'file',
-      'data',
-      'javascript',
-      'content',
-      'intent',
-    };
-    if (scheme.length < 1 ||
-        scheme.length > 32 ||
-        scheme != scheme.toLowerCase() ||
-        forbidden.contains(scheme) ||
-        !RegExp(r'^[a-z][a-z0-9+.-]*$').hasMatch(scheme)) {
-      throw ArgumentError.value(
-        value,
-        'deepLinkScheme',
-        'must be 1-32 lowercase characters in a custom URL scheme such as pocketapp',
-      );
-    }
-    return scheme;
-  }
-
-  static Set<String> _resolveSchemes(
-    bool enabled,
-    String? singular,
-    Iterable<String>? plural,
-  ) {
-    if (!enabled) return const <String>{};
-    if (singular != null && plural != null) {
-      throw ArgumentError(
-        'provide either deepLinkScheme or deepLinkSchemes, not both',
-      );
-    }
-    final values =
-        plural?.toList(growable: false) ??
-        (singular == null ? const <String>[] : <String>[singular]);
-    if (values.length != 1) {
-      throw ArgumentError(
-        'exactly one deep link scheme is required when links are enabled',
-      );
-    }
-    return Set<String>.unmodifiable(<String>{_validateScheme(values.single)});
-  }
 }
-
-/// Flutter system chrome and haptics provider.
-///
-/// This provider is foreground-only. It has no URL listener and does not
-/// configure the native links channel.

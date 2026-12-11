@@ -53,14 +53,43 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     PocketCancellationToken token,
     PocketUpdateProgressCallback? callback,
   ) async {
-    final first = await _fetchManifestBytes(originUri, token, callback);
-    final value = jsonDecode(utf8.decode(first));
-    if (value is! Map || value['kind'] != 'pocket-editor-package-index') {
-      return (
-        signed: PocketSignedManifest.fromBytes(first),
-        uri: originUri,
-        originUri: originUri,
+    final redactedOrigin = _redactUpdateUri(originUri);
+    final Uint8List first;
+    try {
+      first = await _fetchManifestBytes(originUri, token, callback);
+    } on PocketUpdateCancellation {
+      rethrow;
+    } on PocketPackageException catch (error) {
+      throw error.withContext(
+        stage: PocketPackageErrorStage.manifest,
+        httpStatus: _extractHttpStatus(error),
+        failedUrl: redactedOrigin,
       );
+    }
+    final Object? value;
+    try {
+      value = jsonDecode(utf8.decode(first));
+    } on FormatException catch (error) {
+      throw PocketPackageException(
+        'invalid manifest JSON: $error',
+        code: 'manifest-encoding',
+        stage: PocketPackageErrorStage.manifest,
+        failedUrl: redactedOrigin,
+      );
+    }
+    if (value is! Map || value['kind'] != 'pocket-editor-package-index') {
+      try {
+        return (
+          signed: PocketSignedManifest.fromBytes(first),
+          uri: originUri,
+          originUri: originUri,
+        );
+      } on PocketPackageException catch (error) {
+        throw error.withContext(
+          stage: PocketPackageErrorStage.manifest,
+          failedUrl: redactedOrigin,
+        );
+      }
     }
     final latest = value['latest'];
     if (value['schemaVersion'] != 1 ||
@@ -68,9 +97,11 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         latest is! Map ||
         latest['id'] != appId ||
         latest['manifestUrl'] is! String) {
-      throw const PocketPackageException(
+      throw PocketPackageException(
         'package index does not describe the requested app',
         code: 'manifest-index',
+        stage: PocketPackageErrorStage.index,
+        failedUrl: redactedOrigin,
       );
     }
     final uri = originUri.resolve(latest['manifestUrl'] as String);
@@ -80,22 +111,45 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         uri.userInfo.isNotEmpty ||
         uri.hasFragment ||
         uri == originUri) {
-      throw const PocketPackageException(
+      throw PocketPackageException(
         'package index manifest escaped its origin or references itself',
         code: 'manifest-url',
+        stage: PocketPackageErrorStage.index,
+        failedUrl: redactedOrigin,
       );
     }
-    final signed = PocketSignedManifest.fromBytes(
-      await _fetchManifestBytes(uri, token, callback),
-    );
+    final redactedManifest = _redactUpdateUri(uri);
+    final Uint8List manifestBytes;
+    try {
+      manifestBytes = await _fetchManifestBytes(uri, token, callback);
+    } on PocketUpdateCancellation {
+      rethrow;
+    } on PocketPackageException catch (error) {
+      throw error.withContext(
+        stage: PocketPackageErrorStage.manifest,
+        httpStatus: _extractHttpStatus(error),
+        failedUrl: redactedManifest,
+      );
+    }
+    final PocketSignedManifest signed;
+    try {
+      signed = PocketSignedManifest.fromBytes(manifestBytes);
+    } on PocketPackageException catch (error) {
+      throw error.withContext(
+        stage: PocketPackageErrorStage.manifest,
+        failedUrl: redactedManifest,
+      );
+    }
     if (latest['version'] != signed.payload.version ||
         latest['build'] != signed.payload.build ||
         (latest['payloadSha256'] != null &&
             latest['payloadSha256'] !=
                 crypto.sha256.convert(signed.payloadBytes).toString())) {
-      throw const PocketPackageException(
+      throw PocketPackageException(
         'package index and signed manifest describe different releases',
         code: 'manifest-index',
+        stage: PocketPackageErrorStage.index,
+        failedUrl: redactedManifest,
       );
     }
     return (signed: signed, uri: uri, originUri: originUri);
@@ -197,15 +251,19 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
       throw const PocketPackageException(
         'manifest file URL must be relative',
         code: 'manifest-url',
+        stage: PocketPackageErrorStage.blob,
       );
     }
     final uri = artifactManifestUri.resolve(file.url);
+    final redacted = _redactUpdateUri(uri);
     if (uri.scheme != originManifestUri.scheme ||
         uri.host != originManifestUri.host ||
         uri.port != originManifestUri.port) {
-      throw const PocketPackageException(
+      throw PocketPackageException(
         'manifest file escaped manifest origin',
         code: 'manifest-url',
+        stage: PocketPackageErrorStage.blob,
+        failedUrl: redacted,
       );
     }
     Object? lastError;
@@ -227,9 +285,11 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
           final expectedRemaining = file.size - effectiveResume;
           if (response.contentLength != null &&
               response.contentLength != expectedRemaining) {
-            throw const PocketPackageException(
+            throw PocketPackageException(
               'download size differs from manifest',
               code: 'download-size',
+              stage: PocketPackageErrorStage.blob,
+              failedUrl: redacted,
             );
           }
           return await _store.writeResumableBlob(
@@ -255,9 +315,11 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         final response = await transport.open(uri, cancellation: token);
         if (response.contentLength != null &&
             response.contentLength != file.size) {
-          throw const PocketPackageException(
+          throw PocketPackageException(
             'download size differs from manifest',
             code: 'download-size',
+            stage: PocketPackageErrorStage.blob,
+            failedUrl: redacted,
           );
         }
         return await _store.writeBlob(
@@ -282,10 +344,10 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         rethrow;
       } catch (error) {
         if (_isDeterministicValidationError(error)) {
-          rethrow;
+          throw _enrichBlobError(error, redacted);
         }
         lastError = error;
-        if (attempt >= maxRetries) break;
+        if (_isDeterministicHttpMiss(error) || attempt >= maxRetries) break;
         final resumedSoFar = resumableTransport != null
             ? await _store.partialBlobLength(file)
             : 0;
@@ -307,15 +369,46 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         ]);
       }
     }
-    if (lastError is PocketPackageException &&
-        lastError.code != 'http' &&
-        lastError.code != 'http-timeout') {
-      throw lastError;
+    if (lastError is PocketPackageException) {
+      throw _enrichBlobError(lastError, redacted);
     }
     throw PocketPackageException(
-      'failed to download ${file.sha256}: $lastError',
+      'failed to download ${file.sha256}: ${_sanitizeUpdateText(lastError.toString())}',
       code: 'download',
+      stage: PocketPackageErrorStage.blob,
+      httpStatus: _extractHttpStatus(lastError!),
+      failedUrl: redacted,
     );
+  }
+
+  Uri _resolveBundleUri(
+    Uri originManifestUri,
+    Uri artifactManifestUri,
+    PocketManifestBundle bundle,
+  ) {
+    final declared = Uri.tryParse(bundle.url);
+    if (declared == null ||
+        declared.hasScheme ||
+        declared.host.isNotEmpty ||
+        declared.path.startsWith('/')) {
+      throw const PocketPackageException(
+        'manifest bundle URL must be relative',
+        code: 'manifest-url',
+        stage: PocketPackageErrorStage.bundle,
+      );
+    }
+    final uri = artifactManifestUri.resolve(bundle.url);
+    if (uri.scheme != originManifestUri.scheme ||
+        uri.host != originManifestUri.host ||
+        uri.port != originManifestUri.port) {
+      throw PocketPackageException(
+        'manifest bundle escaped manifest origin',
+        code: 'manifest-url',
+        stage: PocketPackageErrorStage.bundle,
+        failedUrl: _redactUpdateUri(uri),
+      );
+    }
+    return uri;
   }
 
   Future<Map<String, File>> _downloadBundleZip({
@@ -328,34 +421,23 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     void Function()? onArchiveVerified,
     void Function(PocketPackagePreparationProgress)? onPreparationProgress,
   }) async {
-    final declared = Uri.tryParse(bundle.url);
-    if (declared == null ||
-        declared.hasScheme ||
-        declared.host.isNotEmpty ||
-        declared.path.startsWith('/')) {
-      throw const PocketPackageException(
-        'manifest bundle URL must be relative',
-        code: 'manifest-url',
-      );
-    }
-    final uri = artifactManifestUri.resolve(bundle.url);
-    if (uri.scheme != originManifestUri.scheme ||
-        uri.host != originManifestUri.host ||
-        uri.port != originManifestUri.port) {
-      throw const PocketPackageException(
-        'manifest bundle escaped manifest origin',
-        code: 'manifest-url',
-      );
-    }
+    final uri = _resolveBundleUri(
+      originManifestUri,
+      artifactManifestUri,
+      bundle,
+    );
+    final redacted = _redactUpdateUri(uri);
     Object? lastError;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         final response = await transport.open(uri, cancellation: token);
         if (response.contentLength != null &&
             response.contentLength != bundle.size) {
-          throw const PocketPackageException(
+          throw PocketPackageException(
             'bundle download size differs from manifest',
             code: 'download-size',
+            stage: PocketPackageErrorStage.bundle,
+            failedUrl: redacted,
           );
         }
         return await _store.writeBundleZip(
@@ -384,10 +466,10 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         rethrow;
       } catch (error) {
         if (_isDeterministicValidationError(error)) {
-          rethrow;
+          throw _enrichBundleError(error, redacted);
         }
         lastError = error;
-        if (attempt >= maxRetries) break;
+        if (_isDeterministicHttpMiss(error) || attempt >= maxRetries) break;
         _report(
           callback,
           PocketUpdateProgress(
@@ -404,14 +486,15 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         ]);
       }
     }
-    if (lastError is PocketPackageException &&
-        lastError.code != 'http' &&
-        lastError.code != 'http-timeout') {
-      throw lastError;
+    if (lastError is PocketPackageException) {
+      throw _enrichBundleError(lastError, redacted);
     }
     throw PocketPackageException(
-      'failed to download bundle ${bundle.sha256}: $lastError',
+      'failed to download bundle ${bundle.sha256}: ${_sanitizeUpdateText(lastError.toString())}',
       code: 'download',
+      stage: PocketPackageErrorStage.bundle,
+      httpStatus: _extractHttpStatus(lastError!),
+      failedUrl: redacted,
     );
   }
 
@@ -421,6 +504,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
     PocketUpdateProgressCallback? callback, {
     String resource = 'manifest',
   }) async {
+    final redacted = _redactUpdateUri(uri);
     Object? lastError;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -429,13 +513,7 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         rethrow;
       } catch (error) {
         lastError = error;
-        final isDeterministicHttpMiss =
-            error is PocketPackageException &&
-            error.code == 'http' &&
-            (error.message.contains('HTTP 404 ') ||
-                error.message.contains('HTTP 401 ') ||
-                error.message.contains('HTTP 403 '));
-        if (isDeterministicHttpMiss || attempt >= maxRetries) break;
+        if (_isDeterministicHttpMiss(error) || attempt >= maxRetries) break;
         _report(
           callback,
           PocketUpdateProgress(
@@ -451,9 +529,16 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
         ]);
       }
     }
+    final status = _extractHttpStatus(lastError!);
+    final code = lastError is PocketPackageException && lastError.code == 'http'
+        ? 'http'
+        : 'manifest-download';
     throw PocketPackageException(
-      'failed to fetch $resource: $lastError',
-      code: 'manifest-download',
+      'failed to fetch $resource: ${_sanitizeUpdateText(lastError.toString())}',
+      code: code,
+      stage: PocketPackageErrorStage.manifest,
+      httpStatus: status,
+      failedUrl: redacted,
     );
   }
 
@@ -496,4 +581,81 @@ extension _PocketUpdateCoordinatorTransfer on PocketUpdateCoordinator {
       );
     }
   }
+}
+
+bool _isDeterministicHttpMiss(Object error) {
+  if (error is! PocketPackageException || error.code != 'http') return false;
+  final status = _extractHttpStatus(error);
+  return status == 404 || status == 401 || status == 403;
+}
+
+int? _extractHttpStatus(Object error) {
+  if (error is PocketPackageException && error.httpStatus != null) {
+    return error.httpStatus;
+  }
+  if (error is DioException) {
+    return error.response?.statusCode;
+  }
+  if (error is PocketPackageException && error.code == 'http') {
+    final match = RegExp(r'\bHTTP\s+(\d{3})\b').firstMatch(error.message);
+    if (match != null) return int.tryParse(match.group(1)!);
+  }
+  return null;
+}
+
+PocketPackageException _enrichBundleError(Object error, String redactedUrl) {
+  if (error is PocketPackageException) {
+    final stage = switch (error.code) {
+      'download-hash' => PocketPackageErrorStage.verify,
+      'bundle-format' ||
+      'bundle-content' ||
+      'native-archive-unavailable' => PocketPackageErrorStage.extract,
+      _ => PocketPackageErrorStage.bundle,
+    };
+    return error.withContext(
+      stage: stage,
+      httpStatus: _extractHttpStatus(error),
+      failedUrl: redactedUrl,
+    );
+  }
+  return PocketPackageException(
+    _sanitizeUpdateText(error.toString()),
+    code: 'download',
+    stage: PocketPackageErrorStage.bundle,
+    httpStatus: _extractHttpStatus(error),
+    failedUrl: redactedUrl,
+  );
+}
+
+PocketPackageException _enrichBlobError(Object error, String redactedUrl) {
+  if (error is PocketPackageException) {
+    final stage = error.code == 'download-hash'
+        ? PocketPackageErrorStage.verify
+        : PocketPackageErrorStage.blob;
+    return error.withContext(
+      stage: stage,
+      httpStatus: _extractHttpStatus(error),
+      failedUrl: redactedUrl,
+    );
+  }
+  return PocketPackageException(
+    _sanitizeUpdateText(error.toString()),
+    code: 'download',
+    stage: PocketPackageErrorStage.blob,
+    httpStatus: _extractHttpStatus(error),
+    failedUrl: redactedUrl,
+  );
+}
+
+bool _isBundleFallbackEligibleError(Object error) {
+  if (error is PocketUpdateCancellation) return false;
+  if (error is PocketPackageException) {
+    return error.code == 'http' ||
+        error.code == 'http-timeout' ||
+        error.code == 'download';
+  }
+  return error is SocketException ||
+      error is HttpException ||
+      error is DioException ||
+      error is TimeoutException;
 }

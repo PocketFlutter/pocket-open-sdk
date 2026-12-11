@@ -1,5 +1,7 @@
 part of '../pocket_view.dart';
 
+const Duration _pocketSwapResourceBarrierTimeout = Duration(milliseconds: 32);
+
 extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
   Set<String> _imageAssetsForFrame(PocketFrame frame) {
     final assets = <String>{};
@@ -25,13 +27,98 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
   bool _frameUsesMeshImage(String asset) =>
       _activeMeshImageAssets.contains(asset);
 
+  bool _hasUnreadyImageAssets(PocketFrame frame) {
+    final released = frame.releasedResources.toSet();
+    final resourceRevisions = <String, int>{
+      for (final resource in frame.resources)
+        if (resource.asset.isNotEmpty) resource.asset: resource.revision,
+    };
+    for (final asset in _imageAssetsForFrame(frame)) {
+      if (released.contains(asset)) return true;
+      if (_failedImages.contains(asset)) continue;
+      if (!_images.containsKey(asset)) return true;
+      final nextRevision = resourceRevisions[asset];
+      if (nextRevision != null &&
+          nextRevision > (_imageResourceRevisions[asset] ?? -1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _applyFrameWithSwapBarrier(
+    PocketFrame next,
+    PocketFrame visual, {
+    required bool visualChanged,
+  }) async {
+    final generation = ++_swapFrameGeneration;
+    final currentVisualAssets = _imageAssetsForFrame(_frame);
+    final nextVisualAssets = _imageAssetsForFrame(next);
+    final deferReleaseAssets = <String>{};
+    for (final asset in next.releasedResources) {
+      if (asset.isEmpty) continue;
+      if (currentVisualAssets.contains(asset) ||
+          nextVisualAssets.contains(asset)) {
+        deferReleaseAssets.add(asset);
+        _deferredReleasedImages.add(asset);
+      }
+    }
+    final pendingSwapLoads = <Future<bool>>[];
+    unawaited(
+      _requestResources(
+        next,
+        deferReleaseAssets: deferReleaseAssets,
+        pendingSwapLoads: pendingSwapLoads,
+      ),
+    );
+    if (pendingSwapLoads.isNotEmpty) {
+      final timeout =
+          debugPocketSwapResourceBarrierTimeoutOverride ??
+          _pocketSwapResourceBarrierTimeout;
+      try {
+        await Future.any(<Future<void>>[
+          Future.wait(pendingSwapLoads).then((_) {}),
+          _disposeSignal.future,
+        ]).timeout(timeout);
+      } on TimeoutException {
+        // Bounded barrier expired: commit the frame so rendering never stalls.
+      }
+    }
+    if (!mounted || _isDisposed || _swapFrameGeneration != generation) {
+      return;
+    }
+    if (_deferredReleasedImages.isNotEmpty) {
+      final toRelease = _deferredReleasedImages
+          .where(
+            (asset) =>
+                !deferReleaseAssets.contains(asset) ||
+                !nextVisualAssets.contains(asset),
+          )
+          .toList(growable: false);
+      _deferredReleasedImages.clear();
+      if (toRelease.isNotEmpty) {
+        _releaseImages(toRelease);
+      }
+    }
+    _commitVisualFrame(visual, visualChanged: visualChanged);
+    _markSceneNeedsBuild();
+  }
+
   Future<void> _requestResources(
     PocketFrame frame, {
     bool waitForInitialImages = false,
     PocketStartupStage? startupStage,
+    Set<String>? deferReleaseAssets,
+    List<Future<bool>>? pendingSwapLoads,
   }) async {
-    if (frame.releasedResources.isNotEmpty) _markSceneNeedsBuild();
-    _releaseImages(frame.releasedResources);
+    final defer = deferReleaseAssets ?? const <String>{};
+    final immediateReleases = defer.isEmpty
+        ? frame.releasedResources
+        : frame.releasedResources
+              .where((asset) => !defer.contains(asset))
+              .toList(growable: false);
+    if (immediateReleases.isNotEmpty) _markSceneNeedsBuild();
+    _releaseImages(immediateReleases);
     _vectorCache.release(frame.releasedVectors);
     for (final vec in frame.vectorResources) {
       try {
@@ -47,7 +134,7 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
     // Prefer native texture-table resources. This keeps package parsing and
     // texture admission in Rust while still allowing the old PAK fallback
     // below when an older host does not send resources.
-    final imageAssets = waitForInitialImages
+    final imageAssets = (waitForInitialImages || pendingSwapLoads != null)
         ? _imageAssetsForFrame(frame)
         : const <String>{};
     final meshImageAssets = <String>{};
@@ -102,11 +189,21 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
       ..addAll(meshImageAssets);
     _pruneMeshImageLevels(meshImageAssets);
     for (final asset in requestedPackageImages) {
+      final forceReload = defer.contains(asset);
+      final needsSwapWait =
+          pendingSwapLoads != null &&
+          imageAssets.contains(asset) &&
+          (forceReload ||
+              (!_images.containsKey(asset) && !_failedImages.contains(asset)));
       final load = _loadImage(
         asset,
         reportError: !waitForInitialImages,
         prepareMeshImageLevels: meshImageAssets.contains(asset),
+        forceReload: forceReload,
       );
+      if (needsSwapWait) {
+        pendingSwapLoads.add(load);
+      }
       if (waitForInitialImages &&
           imageAssets.contains(asset) &&
           initialAssets.add(asset)) {
@@ -115,11 +212,23 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
       }
     }
     for (final resource in frame.resources) {
+      final forceReload = defer.contains(resource.asset);
+      final needsSwapWait =
+          pendingSwapLoads != null &&
+          imageAssets.contains(resource.asset) &&
+          (forceReload ||
+              !_images.containsKey(resource.asset) ||
+              resource.revision >
+                  (_imageResourceRevisions[resource.asset] ?? -1));
       final load = _loadImageResource(
         resource,
         reportError: !waitForInitialImages,
         prepareMeshImageLevels: meshImageAssets.contains(resource.asset),
+        forceReload: forceReload,
       );
+      if (needsSwapWait) {
+        pendingSwapLoads.add(load);
+      }
       if (waitForInitialImages &&
           imageAssets.contains(resource.asset) &&
           initialAssets.add(resource.asset)) {
@@ -434,12 +543,15 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
     PocketImageResource resource, {
     bool reportError = true,
     bool prepareMeshImageLevels = false,
+    bool forceReload = false,
   }) async {
     final asset = resource.asset;
     final revision = resource.revision;
     if (asset.isEmpty) return false;
     final loadedRevision = _imageResourceRevisions[asset];
-    if (_images.containsKey(asset) && loadedRevision == revision) {
+    if (!forceReload &&
+        _images.containsKey(asset) &&
+        loadedRevision == revision) {
       if (prepareMeshImageLevels) {
         await _ensureMeshImageLevels(
           asset,
@@ -449,7 +561,7 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
       }
       return true;
     }
-    if (loadedRevision != null && revision < loadedRevision) {
+    if (!forceReload && loadedRevision != null && revision < loadedRevision) {
       // Frames are ordered, but do not let a late older resource overwrite a
       // newer in-place texture update if a host queues work asynchronously.
       if (prepareMeshImageLevels && _images.containsKey(asset)) {
@@ -568,16 +680,25 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
     String asset, {
     bool reportError = true,
     bool prepareMeshImageLevels = false,
+    bool forceReload = false,
   }) async {
-    if (asset.isEmpty || _failedImages.contains(asset)) return false;
-    final cached = _images[asset];
-    if (cached != null) {
-      if (prepareMeshImageLevels) {
-        await _ensureMeshImageLevels(asset, cached, _imageEpochs[asset] ?? 0);
-      }
-      return true;
+    if (asset.isEmpty || (!forceReload && _failedImages.contains(asset))) {
+      return false;
     }
-    if (!_loadingImages.add(asset)) return _images.containsKey(asset);
+    if (!forceReload) {
+      final cached = _images[asset];
+      if (cached != null) {
+        if (prepareMeshImageLevels) {
+          await _ensureMeshImageLevels(asset, cached, _imageEpochs[asset] ?? 0);
+        }
+        return true;
+      }
+      if (!_loadingImages.add(asset)) return _images.containsKey(asset);
+    } else {
+      _failedImages.remove(asset);
+      _imageEpochs[asset] = (_imageEpochs[asset] ?? 0) + 1;
+      _loadingImages.add(asset);
+    }
     final epoch = _imageEpochs[asset] ?? 0;
     ui.Codec? codec;
     try {

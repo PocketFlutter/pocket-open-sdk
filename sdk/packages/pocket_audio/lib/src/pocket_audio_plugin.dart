@@ -1,137 +1,34 @@
 import 'dart:async';
 
-import 'package:just_audio/just_audio.dart';
-import 'package:pocket_flutter/pocket_flutter.dart' show PocketViewController;
 import 'package:pocket_bridge/pocket_bridge.dart';
+import 'package:pocket_flutter/pocket_flutter.dart'
+    show PocketPackageSource, PocketViewController;
 
-const String pocketAudioPluginId = 'dart.audio';
-const String pocketAudioPlayCapability = 'media.audio.play';
-const String pocketAudioStopCapability = 'media.audio.stop';
-const String pocketAudioPauseCapability = 'media.audio.pause';
-const String pocketAudioResumeCapability = 'media.audio.resume';
-const String pocketAudioVolumeCapability = 'media.audio.volume';
-const String pocketAudioPlaybackEvent = 'media.audio.playback';
-const int pocketAudioMaxChannels = 8;
+import 'pocket_audio_path_resolver.dart';
+import 'pocket_audio_schemas.dart';
+import 'pocket_audio_types.dart';
 
-const PocketPluginSchema _playParameters = PocketPluginSchema.object(
-  properties: <String, PocketPluginSchema>{
-    'channel': PocketPluginSchema.string(),
-    'asset': PocketPluginSchema.string(),
-    'loop': PocketPluginSchema.boolean(),
-    'volume': PocketPluginSchema.number(),
-    'paused': PocketPluginSchema.boolean(),
-    'playbackId': PocketPluginSchema.string(),
-    'restart': PocketPluginSchema.boolean(),
-  },
-  required: <String>{'channel', 'asset', 'loop', 'volume', 'paused'},
-);
-
-const PocketPluginSchema _channelParameters = PocketPluginSchema.object(
-  properties: <String, PocketPluginSchema>{
-    'channel': PocketPluginSchema.string(),
-  },
-  required: <String>{'channel'},
-);
-
-const PocketPluginSchema _volumeParameters = PocketPluginSchema.object(
-  properties: <String, PocketPluginSchema>{
-    'channel': PocketPluginSchema.string(),
-    'volume': PocketPluginSchema.number(),
-  },
-  required: <String>{'channel', 'volume'},
-);
-
-const PocketPluginSchema _resultSchema = PocketPluginSchema.object(
-  properties: <String, PocketPluginSchema>{
-    'accepted': PocketPluginSchema.boolean(),
-    'channel': PocketPluginSchema.string(),
-    'playerPresent': PocketPluginSchema.boolean(),
-    'processingState': PocketPluginSchema.string(),
-    'playing': PocketPluginSchema.boolean(),
-    'positionMs': PocketPluginSchema.integer(),
-    'durationMs': PocketPluginSchema.integer(),
-    'volume': PocketPluginSchema.number(),
-    'asset': PocketPluginSchema.string(),
-    'loop': PocketPluginSchema.boolean(),
-    'error': PocketPluginSchema.string(),
-  },
-  required: <String>{
-    'accepted',
-    'channel',
-    'playerPresent',
-    'processingState',
-    'playing',
-    'positionMs',
-  },
-);
-
-const PocketPluginCapabilitySchema _playSchema = PocketPluginCapabilitySchema(
-  parameters: _playParameters,
-  result: _resultSchema,
-);
-const PocketPluginCapabilitySchema _channelSchema =
-    PocketPluginCapabilitySchema(
-      parameters: _channelParameters,
-      result: _resultSchema,
-    );
-const PocketPluginCapabilitySchema _volumeSchema = PocketPluginCapabilitySchema(
-  parameters: _volumeParameters,
-  result: _resultSchema,
-);
-
-typedef PocketAudioPlayerFactory = PocketAudioPlayer Function();
-
-typedef PocketAudioActiveChanged = void Function(bool active);
-typedef PocketAudioPlaybackChanged = void Function(Map<String, Object?> fact);
-
-/// State emitted by the real player's state/error streams, without polling.
-final class PocketAudioPlayerState {
-  const PocketAudioPlayerState({
-    required this.status,
-    required this.position,
-    this.duration,
-    this.error,
-  });
-
-  final String status;
-  final Duration position;
-  final Duration? duration;
-  final String? error;
-}
-
-/// A narrow injectable surface around just_audio for provider-level tests.
-/// Playback, lifecycle and channel policy remain in [PocketAudioPlugin].
-abstract interface class PocketAudioPlayer {
-  Stream<PocketAudioPlayerState> get stateStream;
-  Stream<Object> get errorStream;
-  bool get playing;
-  Duration get position;
-  Duration? get duration;
-  String get processingState;
-  double get volume;
-
-  Future<void> setAsset(String assetPath);
-  Future<void> setLooping(bool loop);
-  Future<void> setVolume(double volume);
-  Future<void> seek(Duration position);
-  Future<void> play();
-  Future<void> pause();
-  Future<void> stop();
-  Future<void> dispose();
-}
+export 'pocket_audio_types.dart';
 
 /// Thin native audio provider. It decodes exact, host-whitelisted Flutter
-/// assets and exposes one just_audio controller per bounded audio channel.
-/// Cue choice, auto/skip policy and playback transitions stay in JavaScript.
+/// assets or verified local package files and exposes one just_audio controller
+/// per bounded audio channel. Cue choice, auto/skip policy and playback
+/// transitions stay in JavaScript.
 final class PocketAudioPlugin extends PocketPlugin {
   factory PocketAudioPlugin.forPocketViewController(
     PocketViewController controller, {
     Map<String, String> assets = const <String, String>{},
     String? assetPrefix,
+    PocketAudioLocalAssetResolver? resolveLocalAssetPath,
+    PocketPackageSource? packageSource,
+    String? localAssetRoot,
     PocketAudioPlayerFactory? playerFactory,
   }) => PocketAudioPlugin(
     assets: assets,
     assetPrefix: assetPrefix,
+    resolveLocalAssetPath: resolveLocalAssetPath,
+    packageSource: packageSource,
+    localAssetRoot: localAssetRoot,
     playerFactory: playerFactory,
     onActiveChanged: (active) => controller.send(
       method: 'media.audio.activation',
@@ -144,18 +41,28 @@ final class PocketAudioPlugin extends PocketPlugin {
   PocketAudioPlugin({
     Map<String, String> assets = const <String, String>{},
     String? assetPrefix,
+    PocketAudioLocalAssetResolver? resolveLocalAssetPath,
+    PocketPackageSource? packageSource,
+    String? localAssetRoot,
     PocketAudioPlayerFactory? playerFactory,
     this.onActiveChanged,
     this.onPlayback,
-  }) : _assets = _validateAssets(assets),
-       _assetPrefix = _validateAssetPrefix(assetPrefix),
-       _playerFactory = playerFactory ?? _JustAudioPocketPlayer.new;
+  }) : _assets = PocketAudioPathResolver.validateAssets(assets),
+       _assetPrefix = PocketAudioPathResolver.validateAssetPrefix(assetPrefix),
+       _resolveLocalAssetPath =
+           resolveLocalAssetPath ?? packageSource?.pathForAsset,
+       _localAssetRoot = PocketAudioPathResolver.validateLocalAssetRoot(
+         localAssetRoot,
+       ),
+       _playerFactory = playerFactory ?? JustAudioPocketPlayer.new;
 
   final Map<String, String> _assets;
 
   /// Optional Flutter bundle directory for consumer-owned relative request
   /// keys. Exact [_assets] entries take precedence over this directory.
   final String? _assetPrefix;
+  final PocketAudioLocalAssetResolver? _resolveLocalAssetPath;
+  final String? _localAssetRoot;
   final PocketAudioPlayerFactory _playerFactory;
 
   /// Reports real provider lifecycle transitions to an optional host bridge.
@@ -167,53 +74,35 @@ final class PocketAudioPlugin extends PocketPlugin {
   /// the plugin never polls playback position.
   final PocketAudioPlaybackChanged? onPlayback;
 
-  final Map<String, _AudioChannel> _channels = <String, _AudioChannel>{};
+  final Map<String, AudioChannelSlot> _channels = <String, AudioChannelSlot>{};
   final Map<String, Future<void>> _channelTails = <String, Future<void>>{};
   bool _active = true;
   bool _disposed = false;
+  String? _lastErrorCode;
+  String? _lastErrorMessage;
+  String? _lastAssetKey;
+  String? _lastSourceKind;
 
   int get activeChannelCount => _channels.length;
   bool get isActive => _active && !_disposed;
+  String? get lastErrorCode => _lastErrorCode;
+  String? get lastErrorMessage => _lastErrorMessage;
+  String? get lastAssetKey => _lastAssetKey;
+  String? get lastSourceKind => _lastSourceKind;
+
+  /// Read-only diagnostic summary for host HUDs to distinguish capability,
+  /// allowlist, and decoder failures alongside asset key and source kind.
+  Map<String, Object?> get diagnosticSummary => <String, Object?>{
+    'active': isActive,
+    'activeChannels': _channels.length,
+    if (_lastErrorCode != null) 'lastErrorCode': _lastErrorCode,
+    if (_lastErrorMessage != null) 'lastError': _lastErrorMessage,
+    if (_lastAssetKey != null) 'lastAsset': _lastAssetKey,
+    if (_lastSourceKind != null) 'lastSourceKind': _lastSourceKind,
+  };
 
   @override
-  PocketPluginDescriptor get descriptor => const PocketPluginDescriptor(
-    id: pocketAudioPluginId,
-    version: '0.1.0',
-    description: 'Whitelisted asset playback for PocketJS audio requests',
-    limits: PocketPluginLimits(maxConcurrentRequests: pocketAudioMaxChannels),
-    capabilities: <String, PocketPluginCapability>{
-      pocketAudioPlayCapability: PocketPluginCapability(
-        name: pocketAudioPlayCapability,
-        kind: PocketCapabilityKind.request,
-        description: 'Load and play one whitelisted asset on a channel',
-        schema: _playSchema,
-      ),
-      pocketAudioStopCapability: PocketPluginCapability(
-        name: pocketAudioStopCapability,
-        kind: PocketCapabilityKind.request,
-        description: 'Stop and release one audio channel',
-        schema: _channelSchema,
-      ),
-      pocketAudioPauseCapability: PocketPluginCapability(
-        name: pocketAudioPauseCapability,
-        kind: PocketCapabilityKind.request,
-        description: 'Pause one audio channel',
-        schema: _channelSchema,
-      ),
-      pocketAudioResumeCapability: PocketPluginCapability(
-        name: pocketAudioResumeCapability,
-        kind: PocketCapabilityKind.request,
-        description: 'Resume one audio channel on explicit request',
-        schema: _channelSchema,
-      ),
-      pocketAudioVolumeCapability: PocketPluginCapability(
-        name: pocketAudioVolumeCapability,
-        kind: PocketCapabilityKind.request,
-        description: 'Set one audio channel volume',
-        schema: _volumeSchema,
-      ),
-    },
-  );
+  PocketPluginDescriptor get descriptor => pocketAudioPluginDescriptor;
 
   @override
   void register(PocketPluginContext context) {
@@ -228,10 +117,23 @@ final class PocketAudioPlugin extends PocketPlugin {
   /// awaited: just_audio's Future completes only on end/pause/stop, so awaiting
   /// it would hold the Pocket RPC open for the whole track.
   Future<Object?> play(Map<String, dynamic> params) async {
-    final channel = _parseChannel(params['channel']);
+    final channel = parseAudioChannel(params['channel']);
     final assetKey = params['asset'];
-    final assetPath = _resolveAssetPath(assetKey);
-    if (assetKey is! String || assetPath == null) {
+    final resolved = PocketAudioPathResolver.resolve(
+      assetKey,
+      assets: _assets,
+      assetPrefix: _assetPrefix,
+      resolveLocalAssetPath: _resolveLocalAssetPath,
+      localAssetRoot: _localAssetRoot,
+    );
+    if (assetKey is! String || resolved == null) {
+      _recordDiagnostic(
+        errorCode: 'audio_asset_denied',
+        errorMessage:
+            'asset is not present in the host audio allowlist, asset prefix, or local package',
+        assetKey: assetKey is String ? assetKey : null,
+        sourceKind: null,
+      );
       throw const PocketCapabilityException(
         'audio_asset_denied',
         'asset is not present in the host audio allowlist or asset prefix',
@@ -240,11 +142,11 @@ final class PocketAudioPlugin extends PocketPlugin {
     final loop = params['loop'];
     final paused = params['paused'];
     final restart = params['restart'] ?? false;
-    final playbackId = _parsePlaybackId(
+    final playbackId = parseAudioPlaybackId(
       params['playbackId'],
       present: params.containsKey('playbackId'),
     );
-    final volume = _parseVolume(params['volume']);
+    final volume = parseAudioVolume(params['volume']);
     if (loop is! bool || paused is! bool || restart is! bool) {
       throw const PocketCapabilityException(
         'invalid_request',
@@ -257,6 +159,12 @@ final class PocketAudioPlugin extends PocketPlugin {
       var slot = _channels[channel];
       if (slot == null) {
         if (_channels.length >= pocketAudioMaxChannels) {
+          _recordDiagnostic(
+            errorCode: 'audio_channel_limit',
+            errorMessage: 'audio channel limit reached',
+            assetKey: assetKey,
+            sourceKind: resolved.sourceKind,
+          );
           throw const PocketCapabilityException(
             'audio_channel_limit',
             'audio channel limit reached',
@@ -266,9 +174,6 @@ final class PocketAudioPlugin extends PocketPlugin {
       }
       final generation = ++slot.generation;
       final previousPlaybackId = slot.playbackId;
-      // Until the new source is ready, old state/completion events must not be
-      // attributed to this request. The requested ID is bound at the call to
-      // pause/play below.
       slot.playbackId = null;
       slot.acceptPlaybackEvents = false;
       slot.lastError = null;
@@ -285,21 +190,26 @@ final class PocketAudioPlugin extends PocketPlugin {
         final replayingTaggedVoice =
             playbackId != null && playbackId != previousPlaybackId;
         final reusesSource =
-            slot.assetKey == assetKey && (!replayingTaggedVoice || restart);
+            slot.assetKey == assetKey &&
+            slot.sourceKind == resolved.sourceKind &&
+            (!replayingTaggedVoice || restart);
         if (!reusesSource) {
           if (slot.assetKey != null) await slot.player.stop();
           slot.assetKey = null;
+          slot.sourceKind = null;
           slot.loop = loop;
           await slot.player.setLooping(loop);
-          await slot.player.setAsset(assetPath);
+          if (resolved.sourceKind == 'file') {
+            await slot.player.setFilePath(resolved.path);
+          } else {
+            await slot.player.setAsset(resolved.path);
+          }
           slot.assetKey = assetKey;
+          slot.sourceKind = resolved.sourceKind;
         } else if (slot.loop != loop) {
           slot.loop = loop;
           await slot.player.setLooping(loop);
         }
-        // Repeated transient cues reuse their decoded source and native player.
-        // play() alone leaves a completed just_audio stream at its end; only an
-        // explicit JS restart request rewinds it. Ordinary resume keeps position.
         if (restart && reusesSource) await slot.player.seek(Duration.zero);
         if (!_active || _disposed) {
           await slot.player.pause();
@@ -308,31 +218,41 @@ final class PocketAudioPlugin extends PocketPlugin {
             'audio plugin became inactive before playback',
           );
         }
+        slot.playbackId = playbackId;
+        slot.acceptPlaybackEvents = playbackId != null;
+        if (playbackId != null) {
+          _listenPlaybackEvents(channel, slot, generation);
+        }
         if (paused) {
-          slot.playbackId = playbackId;
-          slot.acceptPlaybackEvents = playbackId != null;
-          if (playbackId != null) {
-            _listenPlaybackEvents(channel, slot, generation);
-          }
           await slot.player.pause();
         } else {
-          slot.playbackId = playbackId;
-          slot.acceptPlaybackEvents = playbackId != null;
-          if (playbackId != null) {
-            _listenPlaybackEvents(channel, slot, generation);
-          }
           _startPlayback(channel, slot, generation);
         }
+        _recordDiagnostic(
+          errorCode: null,
+          errorMessage: null,
+          assetKey: assetKey,
+          sourceKind: resolved.sourceKind,
+        );
         return _snapshot(channel, slot);
-      } on PocketCapabilityException {
+      } on PocketCapabilityException catch (error) {
+        _recordDiagnostic(
+          errorCode: error.code,
+          errorMessage: error.message,
+          assetKey: assetKey,
+          sourceKind: resolved.sourceKind,
+        );
         rethrow;
       } catch (error, stackTrace) {
-        // The request Promise carries synchronous load/start failures to JS.
-        // Clear this binding first so a stream notification emitted as part
-        // of the failing call cannot duplicate that terminal result.
         slot.playbackId = null;
         slot.acceptPlaybackEvents = false;
         _captureError(channel, slot, generation, error, stackTrace);
+        _recordDiagnostic(
+          errorCode: 'audio_play_failed',
+          errorMessage: '$error',
+          assetKey: assetKey,
+          sourceKind: resolved.sourceKind,
+        );
         throw PocketCapabilityException(
           'audio_play_failed',
           'Could not load or start audio asset: $error',
@@ -342,7 +262,7 @@ final class PocketAudioPlugin extends PocketPlugin {
   }
 
   Future<Object?> stop(Map<String, dynamic> params) async {
-    final channel = _parseChannel(params['channel']);
+    final channel = parseAudioChannel(params['channel']);
     return _serialize(channel, () async {
       _ensureNotDisposed();
       await _releaseChannel(channel);
@@ -351,7 +271,7 @@ final class PocketAudioPlugin extends PocketPlugin {
   }
 
   Future<Object?> pause(Map<String, dynamic> params) async {
-    final channel = _parseChannel(params['channel']);
+    final channel = parseAudioChannel(params['channel']);
     return _serialize(channel, () async {
       _ensureActive();
       final slot = _channels[channel];
@@ -361,7 +281,7 @@ final class PocketAudioPlugin extends PocketPlugin {
   }
 
   Future<Object?> resume(Map<String, dynamic> params) async {
-    final channel = _parseChannel(params['channel']);
+    final channel = parseAudioChannel(params['channel']);
     return _serialize(channel, () async {
       _ensureActive();
       final slot = _channels[channel];
@@ -381,8 +301,8 @@ final class PocketAudioPlugin extends PocketPlugin {
   }
 
   Future<Object?> setVolume(Map<String, dynamic> params) async {
-    final channel = _parseChannel(params['channel']);
-    final volume = _parseVolume(params['volume']);
+    final channel = parseAudioChannel(params['channel']);
+    final volume = parseAudioVolume(params['volume']);
     return _serialize(channel, () async {
       _ensureActive();
       final slot = _channels[channel];
@@ -391,6 +311,12 @@ final class PocketAudioPlugin extends PocketPlugin {
           await slot.player.setVolume(volume);
         } catch (error, stackTrace) {
           _captureError(channel, slot, slot.generation, error, stackTrace);
+          _recordDiagnostic(
+            errorCode: 'audio_volume_failed',
+            errorMessage: '$error',
+            assetKey: slot.assetKey,
+            sourceKind: slot.sourceKind,
+          );
           throw PocketCapabilityException(
             'audio_volume_failed',
             'Could not set audio volume: $error',
@@ -402,12 +328,8 @@ final class PocketAudioPlugin extends PocketPlugin {
   }
 
   /// Returns a local read-only snapshot of an existing channel.
-  ///
-  /// This reports current just_audio facts without issuing a capability
-  /// request or changing playback. An absent channel returns the provider's
-  /// ordinary idle snapshot.
   Map<String, Object?> snapshotChannel(String channel) {
-    final parsedChannel = _parseChannel(channel);
+    final parsedChannel = parseAudioChannel(channel);
     _ensureNotDisposed();
     return _snapshot(parsedChannel, _channels[parsedChannel]);
   }
@@ -442,8 +364,6 @@ final class PocketAudioPlugin extends PocketPlugin {
   @override
   Future<void> activate(PocketPluginContext context) async {
     if (_disposed || _active) return;
-    // Activation makes explicit future commands available; it deliberately
-    // does not resume players paused at the lifecycle boundary.
     _active = true;
     onActiveChanged?.call(true);
   }
@@ -470,15 +390,27 @@ final class PocketAudioPlugin extends PocketPlugin {
     if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
   }
 
-  _AudioChannel _createChannel(String channel) {
-    final slot = _AudioChannel(_playerFactory());
+  void _recordDiagnostic({
+    required String? errorCode,
+    required String? errorMessage,
+    required String? assetKey,
+    required String? sourceKind,
+  }) {
+    _lastErrorCode = errorCode;
+    _lastErrorMessage = errorMessage;
+    _lastAssetKey = assetKey;
+    _lastSourceKind = sourceKind;
+  }
+
+  AudioChannelSlot _createChannel(String channel) {
+    final slot = AudioChannelSlot(_playerFactory());
     _channels[channel] = slot;
     return slot;
   }
 
   void _listenPlaybackEvents(
     String channel,
-    _AudioChannel slot,
+    AudioChannelSlot slot,
     int generation,
   ) {
     slot.stateSubscription = slot.player.stateStream.listen(
@@ -492,7 +424,7 @@ final class PocketAudioPlugin extends PocketPlugin {
     );
   }
 
-  Future<void> _cancelPlaybackEvents(_AudioChannel slot) async {
+  Future<void> _cancelPlaybackEvents(AudioChannelSlot slot) async {
     final stateSubscription = slot.stateSubscription;
     final errorSubscription = slot.errorSubscription;
     slot.stateSubscription = null;
@@ -501,7 +433,7 @@ final class PocketAudioPlugin extends PocketPlugin {
     await errorSubscription?.cancel();
   }
 
-  void _startPlayback(String channel, _AudioChannel slot, int generation) {
+  void _startPlayback(String channel, AudioChannelSlot slot, int generation) {
     final playback = slot.player.play();
     unawaited(
       playback.then<void>(
@@ -515,19 +447,21 @@ final class PocketAudioPlugin extends PocketPlugin {
 
   void _captureError(
     String channel,
-    _AudioChannel slot,
+    AudioChannelSlot slot,
     int generation,
     Object error,
     StackTrace _,
   ) {
-    // A delayed callback from an old source cannot overwrite a newer source
-    // or a player which has already been released.
     if (!identical(_channels[channel], slot) ||
         slot.generation != generation ||
         _disposed) {
       return;
     }
     slot.lastError = error.toString();
+    _lastErrorCode = 'audio_play_failed';
+    _lastErrorMessage = slot.lastError;
+    _lastAssetKey = slot.assetKey;
+    _lastSourceKind = slot.sourceKind;
     final playbackId = slot.playbackId;
     if (slot.acceptPlaybackEvents && playbackId != null) {
       slot.playbackId = null;
@@ -545,7 +479,7 @@ final class PocketAudioPlugin extends PocketPlugin {
 
   void _capturePlayerState(
     String channel,
-    _AudioChannel slot,
+    AudioChannelSlot slot,
     int generation,
     PocketAudioPlayerState state,
   ) {
@@ -619,23 +553,8 @@ final class PocketAudioPlugin extends PocketPlugin {
     if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
   }
 
-  Map<String, Object?> _snapshot(
-    String channel,
-    _AudioChannel? slot,
-  ) => <String, Object?>{
-    'accepted': true,
-    'channel': channel,
-    'playerPresent': slot != null,
-    'processingState': slot?.player.processingState ?? 'idle',
-    'playing': slot?.player.playing ?? false,
-    'positionMs': slot?.player.position.inMilliseconds ?? 0,
-    if (slot?.player.duration case final duration?)
-      'durationMs': duration.inMilliseconds < 0 ? 0 : duration.inMilliseconds,
-    if (slot != null) 'volume': slot.player.volume,
-    if (slot?.assetKey case final assetKey?) 'asset': assetKey,
-    if (slot != null) 'loop': slot.loop,
-    if (slot?.lastError case final error?) 'error': error,
-  };
+  Map<String, Object?> _snapshot(String channel, AudioChannelSlot? slot) =>
+      buildAudioChannelSnapshot(channel, slot);
 
   Future<T> _serialize<T>(String channel, Future<T> Function() operation) {
     final previous = _channelTails[channel] ?? Future<void>.value();
@@ -674,203 +593,4 @@ final class PocketAudioPlugin extends PocketPlugin {
     }
   }
 
-  static String _parseChannel(Object? value) {
-    if (value is! String ||
-        value.length > 64 ||
-        (value != '__pocket_vn_voice' &&
-            !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(value))) {
-      throw const PocketCapabilityException(
-        'invalid_request',
-        'channel must be a short non-empty identifier',
-      );
-    }
-    return value;
-  }
-
-  static String? _parsePlaybackId(Object? value, {required bool present}) {
-    if (!present) return null;
-    if (value is! String ||
-        value.length > 128 ||
-        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:-]*$').hasMatch(value)) {
-      throw const PocketCapabilityException(
-        'invalid_request',
-        'playbackId must be a short non-empty identifier',
-      );
-    }
-    return value;
-  }
-
-  static double _parseVolume(Object? value) {
-    if (value is! num || !value.isFinite || value < 0 || value > 1) {
-      throw const PocketCapabilityException(
-        'invalid_request',
-        'volume must be a finite number from zero to one',
-      );
-    }
-    return value.toDouble();
-  }
-
-  static Map<String, String> _validateAssets(Map<String, String> assets) {
-    final validated = <String, String>{};
-    for (final entry in assets.entries) {
-      if (!_isSafeRelativePath(entry.key, maxLength: 256) ||
-          !_isSafeRelativePath(entry.value, maxLength: 512)) {
-        throw ArgumentError('invalid audio asset mapping: ${entry.key}');
-      }
-      validated[entry.key] = entry.value;
-    }
-    return Map<String, String>.unmodifiable(validated);
-  }
-
-  static String? _validateAssetPrefix(String? assetPrefix) {
-    if (assetPrefix == null) return null;
-    if (!assetPrefix.endsWith('/') ||
-        !_isSafeRelativePath(
-          assetPrefix.substring(0, assetPrefix.length - 1),
-          maxLength: 511,
-        )) {
-      throw ArgumentError('invalid audio asset prefix: $assetPrefix');
-    }
-    return assetPrefix;
-  }
-
-  String? _resolveAssetPath(Object? assetKey) {
-    if (assetKey is! String || !_isSafeRelativePath(assetKey, maxLength: 256)) {
-      return null;
-    }
-    // Keep exact host mappings backwards compatible and make them authoritative
-    // if a consumer configures both mapping styles.
-    final mapped = _assets[assetKey];
-    if (mapped != null) return mapped;
-    final prefix = _assetPrefix;
-    if (prefix == null) return null;
-    final resolved = '$prefix$assetKey';
-    return _isSafeRelativePath(resolved, maxLength: 512) ? resolved : null;
-  }
-
-  static bool _isSafeRelativePath(String path, {required int maxLength}) {
-    if (path.isEmpty ||
-        path.length > maxLength ||
-        !RegExp(r'^[A-Za-z0-9._/-]+$').hasMatch(path) ||
-        path.startsWith('/') ||
-        path.contains('://')) {
-      return false;
-    }
-    return path
-        .split('/')
-        .every(
-          (segment) => segment.isNotEmpty && segment != '.' && segment != '..',
-        );
-  }
-}
-
-final class _AudioChannel {
-  _AudioChannel(this.player);
-
-  final PocketAudioPlayer player;
-  String? assetKey;
-  bool loop = false;
-  int generation = 0;
-  String? lastError;
-  String? playbackId;
-  bool acceptPlaybackEvents = false;
-  StreamSubscription<PocketAudioPlayerState>? stateSubscription;
-  StreamSubscription<Object>? errorSubscription;
-}
-
-final class _JustAudioPocketPlayer implements PocketAudioPlayer {
-  _JustAudioPocketPlayer() : _player = AudioPlayer();
-
-  final AudioPlayer _player;
-  bool _disposed = false;
-
-  @override
-  Stream<PocketAudioPlayerState> get stateStream =>
-      _player.playerStateStream.expand((state) {
-        final status = switch (state.processingState) {
-          ProcessingState.completed => 'completed',
-          _ when state.playing => 'playing',
-          ProcessingState.ready => 'paused',
-          _ => null,
-        };
-        if (status == null) return const <PocketAudioPlayerState>[];
-        return <PocketAudioPlayerState>[
-          PocketAudioPlayerState(
-            status: status,
-            position: _player.position,
-            duration: _player.duration,
-          ),
-        ];
-      });
-
-  @override
-  Stream<Object> get errorStream => _player.errorStream.cast<Object>();
-
-  @override
-  bool get playing => _player.playerState.playing;
-
-  @override
-  Duration get position => _player.position;
-
-  @override
-  Duration? get duration => _player.duration;
-
-  @override
-  String get processingState => _player.playerState.processingState.name;
-
-  @override
-  double get volume => _player.volume;
-
-  @override
-  Future<void> setAsset(String assetPath) async {
-    _ensureOpen();
-    await _player.setAsset(assetPath);
-  }
-
-  @override
-  Future<void> setLooping(bool loop) async {
-    _ensureOpen();
-    await _player.setLoopMode(loop ? LoopMode.one : LoopMode.off);
-  }
-
-  @override
-  Future<void> setVolume(double volume) async {
-    _ensureOpen();
-    await _player.setVolume(volume);
-  }
-
-  @override
-  Future<void> seek(Duration position) async {
-    _ensureOpen();
-    await _player.seek(position);
-  }
-
-  @override
-  Future<void> play() {
-    _ensureOpen();
-    return _player.play();
-  }
-
-  @override
-  Future<void> pause() {
-    _ensureOpen();
-    return _player.pause();
-  }
-
-  @override
-  Future<void> stop() {
-    _ensureOpen();
-    return _player.stop();
-  }
-
-  @override
-  Future<void> dispose() async {
-    if (_disposed) return;
-    _disposed = true;
-    await _player.dispose();
-  }
-
-  void _ensureOpen() {
-    if (_disposed) throw StateError('just_audio player is disposed');
-  }
 }
