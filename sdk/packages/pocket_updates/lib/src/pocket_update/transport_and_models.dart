@@ -412,6 +412,8 @@ final class PocketPreparedPackage implements PocketPackageBackedAdmitted {
   @override
   PocketGuestManifest get guestManifest =>
       package.manifest.payload.guestManifest;
+  @override
+  bool get hasAssetGroups => package.manifest.payload.assetGroups != null;
 
   /// Reads cached bytes without performing runtime admission. Use the
   /// coordinator's final admission boundary before executing those bytes.

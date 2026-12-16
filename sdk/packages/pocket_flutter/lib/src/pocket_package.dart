@@ -10,6 +10,7 @@ final class PocketPackageSource {
     this.entryFormat = 'bytecode',
     this.runtimeAbi,
     this.assetPaths = const <String, String>{},
+    this.deferredAssets = const <String>{},
     this.runtimeDependencies = const <String, String>{},
     this.resourceDependencies = const <String, String>{},
   });
@@ -28,6 +29,10 @@ final class PocketPackageSource {
             (k, v) => MapEntry(k, v.toString()),
           ) ??
           const <String, String>{},
+      deferredAssets: (json['deferredAssets'] as List?)
+              ?.map((item) => item.toString())
+              .toSet() ??
+          const <String>{},
       runtimeDependencies: (json['runtimeDependencies'] as Map?)
               ?.cast<String, dynamic>()
               .map((k, v) => MapEntry(k, v.toString())) ??
@@ -44,9 +49,13 @@ final class PocketPackageSource {
   final String entryFormat;
   final String? runtimeAbi;
 
-  /// Optional paths for non-PAK resources. Package verification and update
-  /// policy stay outside this renderer-only value object.
+  /// Verified on-disk paths for materialized non-PAK resources. Assets not yet
+  /// downloaded in an `assetGroups` package are omitted here until verified.
   final Map<String, String> assetPaths;
+
+  /// Signed loose asset names declared in `assetGroups` that have not yet been
+  /// downloaded/materialized onto disk.
+  final Set<String> deferredAssets;
 
   /// Optional declarative Layer 1 shared bytecode dependency constraints.
   final Map<String, String> runtimeDependencies;
@@ -55,6 +64,19 @@ final class PocketPackageSource {
   final Map<String, String> resourceDependencies;
 
   String? pathForAsset(String asset) => assetPaths[asset];
+
+  bool isDeferredUnmaterializedAsset(String asset) {
+    if (asset.isEmpty || deferredAssets.isEmpty) return false;
+    if (deferredAssets.contains(asset)) return true;
+    if (!asset.startsWith('assets/') && deferredAssets.contains('assets/$asset')) {
+      return true;
+    }
+    if (asset.startsWith('assets/') &&
+        deferredAssets.contains(asset.substring('assets/'.length))) {
+      return true;
+    }
+    return false;
+  }
 }
 
 typedef PocketPackageManifest = PocketPackageSource;

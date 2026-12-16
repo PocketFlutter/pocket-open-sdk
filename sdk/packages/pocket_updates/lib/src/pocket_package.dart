@@ -15,41 +15,95 @@ import 'package:pocket_flutter/src/pocket_package.dart'
 import 'package:pocket_bridge/pocket_bridge.dart';
 import 'pocket_trust.dart';
 
-
+part 'pocket_package/asset_groups_models.dart';
 part 'pocket_package/manifest_models.dart';
 part 'pocket_package/package_store.dart';
+part 'pocket_package/store_asset_groups.dart';
 part 'pocket_package/store_lifecycle.dart';
 part 'pocket_package/store_versions.dart';
 part 'pocket_package/manifest_verifier.dart';
 part 'pocket_package/pak_archive.dart';
 
 final class PocketPackage {
-  const PocketPackage({
+  PocketPackage({
     required this.manifest,
     required this.versionId,
     required this.directory,
-  });
+    Iterable<String>? materializedAssets,
+  }) : _materializedAssets = Set<String>.from(
+         materializedAssets ??
+             (manifest.payload.assetGroups == null
+                 ? manifest.payload.assets.keys
+                 : requiredBootAssetNames(manifest.payload)),
+       );
 
   final PocketSignedManifest manifest;
   final String versionId;
   final Directory directory;
+  final Set<String> _materializedAssets;
+  PocketPackageSource? _cachedSource;
+
+  /// Snapshot of declared loose asset names verified and materialized in
+  /// `versions/<versionId>/loose-assets/`.
+  Set<String> get materializedAssets =>
+      Set<String>.unmodifiable(_materializedAssets);
+
+  bool isAssetMaterialized(String name) => _materializedAssets.contains(name);
+
+  bool recordMaterializedAsset(String name) {
+    if (!manifest.payload.assets.containsKey(name)) return false;
+    final added = _materializedAssets.add(name);
+    if (added) _cachedSource = null;
+    return added;
+  }
+
+  bool recordMaterializedAssets(Iterable<String> names) {
+    var changed = false;
+    for (final name in names) {
+      if (recordMaterializedAsset(name)) changed = true;
+    }
+    return changed;
+  }
+
+  bool unmarkMaterializedAsset(String name) {
+    final removed = _materializedAssets.remove(name);
+    if (removed) _cachedSource = null;
+    return removed;
+  }
+
+  void _syncMaterializedAssets(Iterable<String> names) {
+    _materializedAssets
+      ..clear()
+      ..addAll(names.where(manifest.payload.assets.containsKey));
+    _cachedSource = null;
+  }
 
   File get entryFile => File(path.join(directory.path, 'entry.js'));
   File get pakFile => File(path.join(directory.path, 'package.pak'));
 
-  /// The renderer's source value object is the only package-source type.
-  PocketPackageSource get source => PocketPackageSource(
-    entryPath: entryFile.path,
-    pakPath: pakFile.path,
-    entryFormat: manifest.payload.entryFormat,
-    runtimeAbi: manifest.payload.runtimeAbi,
-    assetPaths: <String, String>{
-      for (final name in manifest.payload.assets.keys)
-        name: path.join(directory.path, 'loose-assets', name),
-    },
-    runtimeDependencies: manifest.payload.guestManifest.runtimeDependencies,
-    resourceDependencies: manifest.payload.guestManifest.resourceDependencies,
-  );
+  /// The renderer's source value object exposes only verified materialized
+  /// local asset paths; unmaterialized deferred assets return `null` from
+  /// [PocketPackageSource.pathForAsset].
+  PocketPackageSource get source =>
+      _cachedSource ??= PocketPackageSource(
+        entryPath: entryFile.path,
+        pakPath: pakFile.path,
+        entryFormat: manifest.payload.entryFormat,
+        runtimeAbi: manifest.payload.runtimeAbi,
+        assetPaths: Map<String, String>.unmodifiable(<String, String>{
+          for (final name in manifest.payload.assets.keys)
+            if (_materializedAssets.contains(name))
+              name: path.join(directory.path, 'loose-assets', name),
+        }),
+        deferredAssets: Set<String>.unmodifiable(<String>{
+          for (final name in manifest.payload.assets.keys)
+            if (!_materializedAssets.contains(name)) name,
+        }),
+        runtimeDependencies:
+            manifest.payload.guestManifest.runtimeDependencies,
+        resourceDependencies:
+            manifest.payload.guestManifest.resourceDependencies,
+      );
 
   Future<PocketPackageArtifact> readArtifact() async {
     final bytes = await entryFile.readAsBytes();
@@ -120,7 +174,6 @@ final class PocketVersionInfo implements PocketAdmittedVersion {
   };
 }
 
-
 abstract interface class PocketPackageBackedAdmitted
     implements PocketAdmittedPackage {
   PocketPackage get package;
@@ -159,6 +212,8 @@ final class _AdmittedPackageRef implements PocketPackageBackedAdmitted {
   @override
   PocketGuestManifest get guestManifest =>
       package.manifest.payload.guestManifest;
+  @override
+  bool get hasAssetGroups => package.manifest.payload.assetGroups != null;
 
   @override
   Map<String, dynamic> toSummaryJson() => <String, dynamic>{

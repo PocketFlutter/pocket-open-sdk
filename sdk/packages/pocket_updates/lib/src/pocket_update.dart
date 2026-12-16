@@ -18,6 +18,8 @@ import 'pocket_trust.dart';
 part 'pocket_update/transport_and_models.dart';
 part 'pocket_update/coordinator_transfer.dart';
 part 'pocket_update/coordinator_diff.dart';
+part 'pocket_update/asset_group_scheduler.dart';
+part 'pocket_update/coordinator_asset_groups.dart';
 
 /// Pure Dart update coordinator. Flutter host wiring decides when a prepared
 /// renderer is healthy and calls [commitHealthy]; this package has no widget
@@ -47,6 +49,8 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     this.trustStore,
     this.trustPolicyUri,
     this.onBundleFallback,
+    this.assetGroupHighConcurrency = 4,
+    this.assetGroupLowConcurrency = 2,
     Iterable<String> debugHttpHosts = const <String>[],
   }) : transport = transport ?? HttpPocketUpdateTransport(),
        fallbackManifestUris = List<Uri>.unmodifiable(fallbackManifestUris),
@@ -84,7 +88,12 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
   final PocketTrustStore? trustStore;
   final Uri? trustPolicyUri;
   final PocketBundleFallbackCallback? onBundleFallback;
+  final int assetGroupHighConcurrency;
+  final int assetGroupLowConcurrency;
   final Set<String> debugHttpHosts;
+
+  late final _PocketAssetGroupScheduler _assetGroupScheduler =
+      _PocketAssetGroupScheduler(this);
 
   PocketPackageStore get _store => store.scoped(appId);
 
@@ -203,7 +212,36 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
   );
 
   @override
-  void dispose() => transport.close();
+  Future<PocketAssetGroupStatus> inspectAssetGroups({
+    required PocketAdmittedPackage mountedPackage,
+    required List<String> groupIds,
+  }) => _inspectAssetGroupsImpl(
+    mountedPackage: mountedPackage,
+    groupIds: groupIds,
+  );
+
+  @override
+  Future<PocketAssetGroupsFetchResult> ensureAssetGroups({
+    required PocketAdmittedPackage mountedPackage,
+    required List<String> groupIds,
+    PocketAssetGroupPriority priority = PocketAssetGroupPriority.high,
+    PocketCancellationToken? cancellation,
+    PocketAssetGroupsProgressCallback? onProgress,
+    PocketAssetMaterializedCallback? onAssetsMaterialized,
+  }) => _ensureAssetGroupsImpl(
+    mountedPackage: mountedPackage,
+    groupIds: groupIds,
+    priority: priority,
+    cancellation: cancellation,
+    onProgress: onProgress,
+    onAssetsMaterialized: onAssetsMaterialized,
+  );
+
+  @override
+  void dispose() {
+    _assetGroupScheduler.dispose();
+    transport.close();
+  }
 
   Future<PocketPackageManifest?> _seedAndBuildEmbeddedBaseline(
     PocketCancellationToken token,
@@ -421,6 +459,13 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
     if (effectiveActive != null &&
         effectiveActive.manifest.payload.contentHash ==
             signed.payload.contentHash) {
+      await _store
+          .writeArtifactOrigin(
+            effectiveActive,
+            originManifestUri: originManifestUri,
+            artifactManifestUri: artifactManifestUri,
+          )
+          .catchError((Object _) {});
       _report(
         onProgress,
         const PocketUpdateProgress(stage: PocketUpdateStage.loading),
@@ -565,13 +610,27 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
       }
     }
     // A partial base archive is an explicitly signed subset, never an excuse
-    // to accept an incomplete archive. Fetch its remaining declared blobs via
-    // the same cache/downloader as granular updates, then stage the full PAK.
+    // to accept an incomplete archive. Fetch only required boot blobs (or all
+    // declared blobs for legacy packages without `assetGroups`), then stage.
     if (effectiveMode != PocketUpdateMode.zip ||
         signed.payload.bundle!.blobs != null) {
+      final requiredHashes = <String>{...requiredBootFileHashes(signed.payload)};
+      if (target.scope == PocketUpdateScope.resource &&
+          target.resource != null) {
+        final singleTarget = _resolveResourceTarget(
+          target.resource!,
+          baselineManifest,
+          signed.payload,
+        );
+        if (!singleTarget.isPak) {
+          final targetAsset = signed.payload.assets[singleTarget.id];
+          if (targetAsset != null) requiredHashes.add(targetAsset.sha256);
+        }
+      }
       final missingFiles = <PocketManifestFile>[];
       for (final file in files) {
         token.throwIfCancelled();
+        if (!requiredHashes.contains(file.sha256)) continue;
         if (blobs.containsKey(file.sha256)) continue;
         final cached = await _store.validBlob(file, cancellation: token);
         if (cached != null) {
@@ -652,6 +711,11 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
             preparationProgress: progress,
           ),
         ),
+      );
+      await _store.writeArtifactOrigin(
+        package,
+        originManifestUri: originManifestUri,
+        artifactManifestUri: artifactManifestUri,
       );
     } on PocketPackageException catch (error) {
       throw error.withContext(

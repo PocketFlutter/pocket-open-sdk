@@ -132,6 +132,27 @@ final class PocketViewController {
   /// Call this after dynamically loading fonts (e.g., `FontLoader.load()`).
   bool refreshHostFonts() => _refreshHostFonts?.call() ?? false;
 
+  String? Function(String asset)? _localAssetPathResolver;
+  String? Function(String asset)? _attachedPackageAssetResolver;
+
+  /// Updates the live local asset path resolver consulted by capability
+  /// plugins (such as `PocketAudioPlugin`) attached to this controller.
+  void setLocalAssetPathResolver(String? Function(String asset)? resolver) {
+    _localAssetPathResolver = resolver;
+  }
+
+  /// Resolves a verified on-disk file path for [asset] from the active
+  /// package source attached to this controller, or null when unavailable.
+  String? resolveLocalAssetPath(String asset) =>
+      _localAssetPathResolver?.call(asset) ??
+      _attachedPackageAssetResolver?.call(asset);
+
+  void _setAttachedPackageAssetResolver(
+    String? Function(String asset)? resolver,
+  ) {
+    _attachedPackageAssetResolver = resolver;
+  }
+
   bool get isReady => _runtime != null;
 
   static void _validateCaptureBounds({
@@ -670,6 +691,8 @@ final class PocketViewController {
   /// Clears controller-owned native view registrations.
   void dispose() {
     _nativeViews.clear();
+    _localAssetPathResolver = null;
+    _attachedPackageAssetResolver = null;
   }
 }
 

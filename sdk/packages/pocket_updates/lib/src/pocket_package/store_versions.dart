@@ -19,10 +19,18 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
           await manifestFile.readAsBytes(),
         );
         await verifier.verify(signed);
+        final materialized = <String>{};
+        for (final assetName in signed.payload.assets.keys) {
+          final loose = File(path.join(entity.path, 'loose-assets', assetName));
+          if (await PocketPackageStore._isRegularFile(loose)) {
+            materialized.add(assetName);
+          }
+        }
         final package = PocketPackage(
           manifest: signed,
           versionId: id,
           directory: entity,
+          materializedAssets: materialized,
         );
         result.add(
           PocketVersionInfo(
@@ -64,7 +72,7 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     PocketManifestVerifier? verifier,
   }) async {
     if (!await _versions.exists()) return;
-    final keepSet = <String>{};
+    final keepSet = <String>{..._protectedVersionIds};
     for (final name in ['active', 'previous', 'lastGood']) {
       final id = await _readPointerId(name);
       if (id != null) keepSet.add(id);
@@ -201,14 +209,34 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     );
     await verifier.verify(signed);
 
+    final bootAssets = requiredBootAssetNames(signed.payload);
+    final existingAssetsToVerify = <MapEntry<String, PocketManifestAsset>>[];
+    for (final item in signed.payload.assets.entries) {
+      _validateAssetName(item.key);
+      final file = File(path.join(directory.path, 'loose-assets', item.key));
+      final entityType = await FileSystemEntity.type(
+        file.path,
+        followLinks: false,
+      );
+      if (entityType == FileSystemEntityType.notFound) {
+        if (bootAssets.contains(item.key)) {
+          throw PocketPackageException(
+            'staged asset ${item.key} failed integrity validation',
+            code: 'cache-assets',
+          );
+        }
+        continue;
+      }
+      existingAssetsToVerify.add(item);
+    }
     final totalBytes =
         signed.payload.entry.size +
         signed.payload.pak.size +
-        signed.payload.assets.values.fold<int>(
+        existingAssetsToVerify.fold<int>(
           0,
-          (sum, asset) => sum + asset.size,
+          (sum, item) => sum + item.value.size,
         );
-    final totalFiles = 2 + signed.payload.assets.length;
+    final totalFiles = 2 + existingAssetsToVerify.length;
     var processedBytes = 0;
     var processedFiles = 0;
     void reportVerificationProgress() {
@@ -268,20 +296,28 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
         code: 'cache-hash',
       );
     }
-    for (final item in signed.payload.assets.entries) {
-      _validateAssetName(item.key);
+    final materialized = <String>{};
+    for (final item in existingAssetsToVerify) {
       final file = File(path.join(directory.path, 'loose-assets', item.key));
-      if (!await matchesFile(file, item.value.size, item.value.sha256)) {
+      final ok = await matchesFile(file, item.value.size, item.value.sha256);
+      if (ok) {
+        materialized.add(item.key);
+      } else if (bootAssets.contains(item.key)) {
         throw PocketPackageException(
           'staged asset ${item.key} failed integrity validation',
           code: 'cache-assets',
         );
+      } else {
+        try {
+          await PocketPackageStore._deleteUnlinkedIfPresent(file);
+        } on Object {}
       }
     }
     return PocketPackage(
       manifest: signed,
       versionId: safeId,
       directory: directory,
+      materializedAssets: materialized,
     );
   }
 

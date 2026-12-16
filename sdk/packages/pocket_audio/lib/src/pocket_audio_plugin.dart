@@ -26,7 +26,13 @@ final class PocketAudioPlugin extends PocketPlugin {
   }) => PocketAudioPlugin(
     assets: assets,
     assetPrefix: assetPrefix,
-    resolveLocalAssetPath: resolveLocalAssetPath,
+    resolveLocalAssetPath:
+        resolveLocalAssetPath ??
+        (packageSource != null
+            ? (asset) =>
+                  packageSource.pathForAsset(asset) ??
+                  controller.resolveLocalAssetPath(asset)
+            : controller.resolveLocalAssetPath),
     packageSource: packageSource,
     localAssetRoot: localAssetRoot,
     playerFactory: playerFactory,

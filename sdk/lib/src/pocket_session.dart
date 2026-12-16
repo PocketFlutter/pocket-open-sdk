@@ -17,6 +17,7 @@ import 'performance_history.dart';
 
 part 'pocket_session/package_admission.dart';
 part 'pocket_session/bridge_and_mounting.dart';
+part 'pocket_session/asset_groups.dart';
 
 
 typedef PocketSessionGenerationMountHook =
@@ -36,6 +37,7 @@ final class PocketSession extends ChangeNotifier {
     : performance = PerformanceHistory(namespace: config.appId) {
     config.validate();
     _sessionsByController[controller] = this;
+    controller.setLocalAssetPathResolver(_resolveSessionPackageAssetPath);
   }
 
   static final Expando<PocketSession> _sessionsByController =
@@ -86,6 +88,7 @@ final class PocketSession extends ChangeNotifier {
     'runtime.performance',
     'plugins.list',
     'updates.status',
+    ..._pocketSessionAssetGroupCapabilities,
     if (pocketRemoteCodeEnabled) ...{
       'updates.check',
       'updates.apply',
@@ -111,11 +114,37 @@ final class PocketSession extends ChangeNotifier {
   PocketPluginManager? _plugins;
   final Set<PocketSessionEventListener> _eventListeners =
       <PocketSessionEventListener>{};
+  final Map<String, _PocketAssetGroupSessionTask> _assetGroupTasks =
+      <String, _PocketAssetGroupSessionTask>{};
+  int _nextAssetGroupTaskSeq = 1;
   PocketCapabilityAvailability? _negotiatedCapabilities;
   Future<void> _bridgeOperation = Future<void>.value();
   bool _foreground = true;
   bool _foregroundRequested = true;
   bool _firstFrameReady = false;
+
+  /// Inspects deduplicated readiness across [groupIds] and their `deps` closure.
+  Future<PocketAssetGroupStatus> inspectAssetGroups(List<String> groupIds) =>
+      _inspectAssetGroupsImpl(groupIds);
+
+  /// Downloads, verifies, and hot-materializes [groupIds] for the active session.
+  Future<PocketAssetGroupsFetchResult> ensureAssetGroups(
+    List<String> groupIds, {
+    PocketAssetGroupPriority priority = PocketAssetGroupPriority.high,
+    String? requestId,
+    PocketCancellationToken? cancellation,
+    PocketAssetGroupsProgressCallback? onProgress,
+  }) => _ensureAssetGroupsImpl(
+    groupIds,
+    priority: priority,
+    requestId: requestId,
+    cancellation: cancellation,
+    onProgress: onProgress,
+  );
+
+  /// Cancels an in-flight asset group `ensureReady` or `prefetch` task by [requestId].
+  bool cancelAssetGroupTask(String requestId) =>
+      _cancelAssetGroupTaskImpl(requestId);
 
   bool get _downloadOnOpen => config.downloadOnOpen;
 
@@ -646,8 +675,14 @@ final class PocketSession extends ChangeNotifier {
   /// Await plugin teardown and performance persistence when managing a
   /// session directly. Widget disposal schedules the same single cleanup.
   Future<void> close() {
+    final inFlightTasks = _assetGroupTasks.values
+        .map((task) => task.operation)
+        .whereType<Future<PocketAssetGroupsFetchResult>>()
+        .map((op) => op.then<void>((_) {}, onError: (Object _) {}))
+        .toList(growable: false);
     dispose();
     final pending = <Future<void>>[
+      ...inFlightTasks,
       _shutdown ?? Future<void>.value(),
       if (_initializeFuture != null) _initializeFuture!,
       if (_backgroundPreparation != null) _backgroundPreparation!,
@@ -663,10 +698,12 @@ final class PocketSession extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _cancelAllAssetGroupTasks();
     _eventListeners.clear();
     _foregroundRequested = false;
     _foreground = false;
     _transferProgress = null;
+    controller.setLocalAssetPathResolver(null);
     controller.setAppActive(false);
     _mountTimer?.cancel();
     _healthTimer?.cancel();

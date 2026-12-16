@@ -8,6 +8,11 @@
 // (corner-turned bevel normals, 7-tap continuous spectral dispersion,
 // iOS 26.1 bowed corner-widened rim + inner lip glow, and pointer-tracked
 // press illumination; MIT License, Copyright (c) Kelvin Zhang).
+// Opt-in materials now follow bilalgursen/liquid-glass (MIT License,
+// Copyright (c) Bilal Abdullah Gursen) for bevel height, refraction bend,
+// magnification, dispersion split, top reflection, inner shading, rim light,
+// fresnel, caustic and the near/far drop shadow; the surfaceProfile is ignored
+// for those materials. The legacy path keeps the older optics.
 // The old fixed player/tab/search bodies are removed: one retained surface
 // describes one JS component. No application layout belongs in this shader.
 uniform vec2 uSize;          // 0, 1: engine-provided backdrop texture pixels
@@ -97,6 +102,18 @@ vec3 sampleSpectrum7(vec2 uvCenter, vec2 deltaR, vec2 deltaB) {
     (b.g * 0.3333 + c.g * 0.6667 + d.g + e.g * 0.6667 + f.g * 0.3333) * 0.3333333,
     (e.b * 0.3333 + f.b * 0.6667 + g.b) * 0.5
   );
+}
+
+// Reference optics (bilalgursen/liquid-glass engine.ts FRAGMENT, MIT License,
+// Copyright (c) Bilal Gursen): the bevel height field, the dim() light curve.
+float refHeight(float distFromEdge, float bevel) {
+  float t = pow(clamp(distFromEdge / max(bevel, 0.5), 0.0, 1.0), 0.71428571);
+  float u = 1.0 - t;
+  return sqrt(max(1.0 - u * u, 0.0));
+}
+
+vec3 refDim(vec3 k) {
+  return pow(clamp(k, 0.0, 1.0), vec3(0.45454545));
 }
 
 vec2 deformPosition(vec2 fragPos, vec2 lensCenter) {
@@ -222,17 +239,27 @@ void main() {
     fragColor = vec4(rawBg, 1.0);
   } else if (d > 0.6) {
     // Fast-path 2: Narrow shadow band around glass silhouette (0.6 < d <= 16.0)
-    float dShadow = deformedSceneSDF(fragPos - vec2(0.0, 4.5), lensCenter, halfSize, radius, shapeType);
     float shadow = 0.0;
     if (optInMaterial) {
-      float outerFade = 1.0 - smoothstep(10.8, 15.8, d);
-      float sdNorm = max(0.0, dShadow) / 6.2;
-      float sdSqrt = sqrt(sdNorm);
-      float sdPow = mix(sdNorm * sdSqrt, sdNorm * sdNorm, 0.30);
-      float bell = sdNorm > 1e-5 ? exp(-sdPow) : 1.0;
-      float shadowStrength = materialVariant > 1.5 ? 0.075 : 0.11;
-      shadow = bell * shadowStrength * smoothstep(0.0, 1.4, d) * outerFade * surfaceOpacity;
+      // Reference drop shadow: a tight and an ambient copy of the body pushed
+      // down, fading in from the edge and towards the top. Lengths follow the
+      // glass's design unit (its height / 120); the reach stays inside the
+      // 16px band the host paints around the surface.
+      float shUnit = max(1.0, min(halfSize.x, halfSize.y)) / 60.0;
+      float shClear = materialVariant > 1.5 ? 1.0 : 0.0;
+      float shSoft = min(34.0 * shUnit * mix(0.6, 1.0, shClear), 10.0);
+      float shOffset = min(22.0 * shUnit * mix(0.5, 1.0, shClear), 6.0);
+      float nearCast = deformedSceneSDF(fragPos - vec2(0.0, shOffset), lensCenter, halfSize, radius, shapeType);
+      float farCast = deformedSceneSDF(fragPos - vec2(0.0, shOffset * 1.6), lensCenter, halfSize, radius, shapeType);
+      float nearShade = 1.0 - smoothstep(-6.0 * shUnit, shSoft, nearCast);
+      float farShade = 1.0 - smoothstep(-10.0 * shUnit, shSoft * 1.5, farCast);
+      float shNy = (fragPos.y - lensCenter.y) / max(halfSize.y, 1.0);
+      float vFade = smoothstep(-0.1, 0.9, shNy) * 0.92 + 0.08;
+      float outsideFade = smoothstep(-4.0 * shUnit, 14.0 * shUnit, d) * (1.0 - smoothstep(10.8, 15.8, d));
+      float sh = clamp((nearShade + farShade) * 0.12 * mix(0.55, 1.0, shClear) * vFade * outsideFade, 0.0, 0.85);
+      shadow = (1.0 - refDim(vec3(1.0 - sh)).x) * surfaceOpacity;
     } else {
+      float dShadow = deformedSceneSDF(fragPos - vec2(0.0, 4.5), lensCenter, halfSize, radius, shapeType);
       shadow = exp(-max(0.0, dShadow) / 8.0) * 0.30 * smoothstep(0.0, 1.4, d) * surfaceOpacity;
     }
     fragColor = vec4(rawBg * (1.0 - shadow), 1.0);
@@ -251,11 +278,17 @@ void main() {
   // 2. SDF Gradient: symmetric central differences for opt-in materials,
   //    retained 2-sample forward differences for legacy variant 0.
   vec2 grad2D;
+  float dRight = d;
+  float dLeft = d;
+  float dDown = d;
+  float dUp = d;
   if (optInMaterial) {
-    float dx = deformedSceneSDF(fragPos + vec2(1.0, 0.0), lensCenter, halfSize, radius, shapeType)
-             - deformedSceneSDF(fragPos - vec2(1.0, 0.0), lensCenter, halfSize, radius, shapeType);
-    float dy = deformedSceneSDF(fragPos + vec2(0.0, 1.0), lensCenter, halfSize, radius, shapeType)
-             - deformedSceneSDF(fragPos - vec2(0.0, 1.0), lensCenter, halfSize, radius, shapeType);
+    dRight = deformedSceneSDF(fragPos + vec2(1.0, 0.0), lensCenter, halfSize, radius, shapeType);
+    dLeft = deformedSceneSDF(fragPos - vec2(1.0, 0.0), lensCenter, halfSize, radius, shapeType);
+    dDown = deformedSceneSDF(fragPos + vec2(0.0, 1.0), lensCenter, halfSize, radius, shapeType);
+    dUp = deformedSceneSDF(fragPos - vec2(0.0, 1.0), lensCenter, halfSize, radius, shapeType);
+    float dx = dRight - dLeft;
+    float dy = dDown - dUp;
     vec2 rawGrad = vec2(dx, dy);
     float gradLen = length(rawGrad);
     grad2D = gradLen < 1e-4 ? vec2(0.0, -1.0) : rawGrad / gradLen;
@@ -271,29 +304,40 @@ void main() {
   float distFromEdge = max(0.0, -d);
   float minHalf = max(1.0, min(halfSize.x, halfSize.y));
   float thickBoost = optInMaterial ? clamp((uMaterial.x - 0.30) * 1.4, 0.0, 0.35) : 0.0;
-  float bezelWidth = optInMaterial
-      ? (materialVariant > 1.5
-          ? clamp(minHalf * 0.28, 6.0, 16.0)
-          : clamp(minHalf * (0.34 + thickBoost * 0.10), 8.0, 24.0))
-      : 14.0;
+  // Opt-in materials follow bilalgursen/liquid-glass (engine.ts FRAGMENT,
+  // glass-lens.tsx, glass-layer.tsx; MIT). Every optic is in the glass's
+  // design unit: its height / 120 (a resting layer), or / 80 for the clear
+  // lens, which the reference opens into a fully domed body (bevel 0.70 of
+  // its height) that bends hard at the rim and magnifies the middle.
+  float refClear = materialVariant > 1.5 ? 1.0 : 0.0;
+  float refHeightPx = 2.0 * minHalf;
+  // A lens that swells as it opens keeps the optics of its resting size, as
+  // the reference's lens does (its unit is the option's height, not the
+  // swollen one). The JS names that size as the radius of a deformation that
+  // moves nothing; a real deformation always moves.
+  if (optInMaterial && uDeformationRadius > 0.5 && dot(uDeformation.zw, uDeformation.zw) <= 0.000001) {
+    refHeightPx = min(refHeightPx, uDeformationRadius);
+  }
+  float refUnit = refHeightPx / mix(120.0, 80.0, refClear);
+  float refBevel = refHeightPx * mix(0.42, 0.6975, refClear);
+  if (shapeType < 0.5) {
+    refBevel = min(refBevel, max(clamp(radius, 0.0, minHalf), 2.0) * 1.2);
+  }
+  refBevel = max(refBevel, 2.0);
+  // The bend lives in the outer 35 % of the bevel (uEdgeBand).
+  float bezelWidth = optInMaterial ? max(refBevel * 0.35, 1.0) : 14.0;
   float r = clamp(1.0 - distFromEdge / bezelWidth, 0.0, 1.0);
   float rCurve = r * r * (3.0 - 2.0 * r);
   float pressBoost = (isPressed > 0.5) ? 1.18 : 1.0;
 
   float bezelProgress = clamp((distFromEdge + 0.35) / max(bezelWidth, 1.0), 0.0, 1.0);
-  float activeProfile = uLiquidOptics.z > 0.05 ? uLiquidOptics.y : 0.0;
-  vec2 prof = evaluateHeightProfile(activeProfile, bezelProgress);
-  float profileHeight = prof.x;
-  float flatHeight = evaluateHeightProfile(activeProfile, 1.0).x;
-  float surfaceDerivative = distFromEdge > bezelWidth ? 0.0 : prof.y;
-  float clampedSlope = clamp(surfaceDerivative, -3.6, 3.6);
 
   float zHeight = sqrt(max(0.04, 1.0 - rCurve * rCurve * 0.90));
   float xySlope = (rCurve / max(0.22, zHeight)) * 1.48;
 
-  // Turn the bevel normal smoothly around corners narrower than `bezelWidth`
-  // (`turn = min(max(radius, bezelWidth), minHalf)`, 0kzh/glisse optics.ts)
-  // to eliminate 45-degree diagonal miter creases on small-radius cards/inputs.
+  // Turn the bend direction smoothly around corners narrower than the bend
+  // band (the reference's field() with corners at least as round as the
+  // band), so square-ish cards do not crease along their diagonals.
   vec2 bevelGrad2D = grad2D;
   bool hasCompanionBridge = uCompanionRect.z > 0.5 && uCompanionRect.w > 0.5 && uLiquidLight.w > 0.5;
   if (optInMaterial && !hasCompanionBridge && shapeType < 0.5) {
@@ -313,21 +357,40 @@ void main() {
     }
   }
 
+  // Surface normal from the bevel height field (reference: 42 x the slope
+  // per design unit), and the height itself for the magnified middle.
+  float refH = refHeight(distFromEdge, refBevel);
+  vec2 refHeightGrad = vec2(
+    refHeight(max(0.0, -dRight), refBevel) - refHeight(max(0.0, -dLeft), refBevel),
+    refHeight(max(0.0, -dDown), refBevel) - refHeight(max(0.0, -dUp), refBevel)
+  ) * 0.5;
   vec3 normal = optInMaterial
-      ? normalize(vec3(bevelGrad2D * clampedSlope, 1.0))
+      ? normalize(vec3(-refHeightGrad * refUnit * 42.0, 1.0))
       : normalize(vec3(grad2D * min(xySlope, 2.2), 1.0));
 
-  // 4. Snell's Law Bevel Refraction with Ray-Height Scaling
-  float optInIor = uLiquidOptics.z > 0.05 ? clamp(uLiquidOptics.z, 1.0, 2.4) : 1.50;
-  float baseIor = optInMaterial ? optInIor : 1.520;
+  // 4. Displacement. Legacy: Snell refraction through a fixed slab.
+  // Opt-in: the reference bend, -dir * refract * edge^1.6, pulling the
+  // backdrop in from the rim, plus the middle magnified by its height.
+  float baseIor = 1.520;
   vec3 refr = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / baseIor);
-  float baseThickness = (materialVariant > 1.5 ? 22.0 : 28.0) + thickBoost * 14.0 + edgeIntensity * 90.0 + rimIntensity * 36.0;
-  float surfaceHeight = (baseThickness + (distFromEdge > bezelWidth ? flatHeight * bezelWidth : profileHeight * bezelWidth)) *
-      (1.0 + cornerBoost * 0.65) * pressBoost;
   float opticalThickness = (24.0 + edgeIntensity * 340.0 + rimIntensity * 130.0) *
       (1.0 + cornerBoost * 2.0) * pressBoost;
+  float bendEdge = 1.0 - smoothstep(0.0, bezelWidth, distFromEdge);
+  // The reference scales its bend by how far the lens has opened,
+  // lerp(0.06, 1, progress). Opt-in surfaces carry that as ior: 1.5 (the
+  // default) is the full bend and 1.0 a flat pane, so a lens that ramps its
+  // ior as it lifts bends in gradually and a calm bar can ask for a soft rim.
+  float refIorScale = uLiquidOptics.z > 0.05
+      ? clamp((uLiquidOptics.z - 1.0) / 0.5, 0.06, 1.0)
+      : 1.0;
+  float refRefract = min(refHeightPx * mix(0.3667, 0.4163, refClear), 40.0) *
+      (1.0 + cornerBoost * 0.65) * pressBoost * refIorScale;
+  vec2 refBend = -bevelGrad2D * refRefract * pow(clamp(bendEdge, 0.0, 1.0), 1.6);
+  float refMagnify = clamp(uMagnification, 1.0, 1.35) - 1.0;
+  vec2 refLocal = deformedFragPos - lensCenter;
+  vec2 refMagnifyShift = refLocal / (refMagnify * refH + 1.0) - refLocal;
   vec2 rayDisplacementPx = optInMaterial
-      ? ((refr.xy / max(-refr.z, 0.0001)) * surfaceHeight)
+      ? (refBend + refMagnifyShift)
       : (refr.xy * opticalThickness);
 
   vec2 rippleOffset = vec2(
@@ -344,25 +407,20 @@ void main() {
   // optical shift, rather than a transform of the whole surface.
   vec2 uvG = clamp(uv + deformationShift / max(uSurfaceSize, vec2(1.0)) * 0.72 +
     rayDisplacementPx / uSurfaceSize - toLens * centerShift + rippleOffset, 0.002, 0.998);
-  // Navigation lenses can magnify the icons directly beneath the selected
-  // capsule. Keep this opt-in and bounded: the layout quad never moves and
-  // the legacy material remains exactly at 1.0.
   float magnification = clamp(uMagnification, 1.0, 1.35);
-  if (magnification > 1.0001) {
+  if (!optInMaterial && magnification > 1.0001) {
     vec2 lensUv = lensCenter / max(uSurfaceSize, vec2(1.0));
     uvG = clamp(uvG - (uvG - lensUv) * (1.0 - 1.0 / magnification), 0.002, 0.998);
   }
 
-  float baseDisp = (!optInMaterial || uLiquidOptics.z <= 0.05 || uLiquidOptics.w < -0.5)
-      ? (materialVariant > 1.5 ? 0.055 : 0.036)
+  // Colour split (reference uDisp * 0.35): red read a little further along
+  // the bend, blue a little short of it.
+  float refDisp = (!optInMaterial || uLiquidOptics.z <= 0.05 || uLiquidOptics.w < -0.5)
+      ? 0.12
       : clamp(uLiquidOptics.w, 0.0, 0.35);
-  float iorGate = clamp((baseIor - 1.0) * 4.0, 0.0, 1.0);
-  float iorDispersion = (baseDisp * iorGate) / (1.0 + uBlur * 0.085);
-  vec3 refrR = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / (baseIor + iorDispersion));
-  vec3 refrB = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / max(baseIor - iorDispersion, 1.0));
-  vec2 refrDispBase = refr.xy / max(-refr.z, 0.0001);
-  vec2 dispDeltaR = ((refrR.xy / max(-refrR.z, 0.0001)) - refrDispBase) * surfaceHeight / uSurfaceSize;
-  vec2 dispDeltaB = ((refrB.xy / max(-refrB.z, 0.0001)) - refrDispBase) * surfaceHeight / uSurfaceSize;
+  float refSplit = refDisp * 0.35;
+  vec2 dispDeltaR = refBend * refSplit / max(uSurfaceSize, vec2(1.0));
+  vec2 dispDeltaB = -refBend * refSplit / max(uSurfaceSize, vec2(1.0));
 
   vec3 glassColor;
   if (!optInMaterial) {
@@ -525,111 +583,99 @@ void main() {
     glassColor += vec3(innerCushion);
 
     // Legacy Specular Rim
-    float rimBand = exp(-pow((distFromEdge - 1.0) / 0.68, 2.0));
+    // Square by multiplying, not pow(x, 2.0): pow() of a negative base is undefined in
+    // GLSL and some GPUs draw a stray pixel there (bilalgursen/liquid-glass 3.2.13), and
+    // x * x is exact and skips the exp2/log2 pair pow() lowers to. Same value elsewhere.
+    float rimT = (distFromEdge - 1.0) / 0.68;
+    float rimBand = exp(-rimT * rimT);
     vec2 lightDirTL = normalize(vec2(-0.65, -0.76));
     vec2 lightDirBR = normalize(vec2( 0.65,  0.76));
     vec2 lightDirBL = normalize(vec2(-0.78,  0.62));
     float dirTL = pow(max(dot(grad2D, lightDirTL), 0.0), 1.6) * 0.56;
-    float dirBR = pow(max(dot(grad2D, lightDirBR), 0.0), 2.0) * 0.40;
-    float dirBL = pow(max(dot(grad2D, lightDirBL), 0.0), 2.0) * 0.34;
+    float facingBR = max(dot(grad2D, lightDirBR), 0.0);
+    float facingBL = max(dot(grad2D, lightDirBL), 0.0);
+    float dirBR = facingBR * facingBR * 0.40;
+    float dirBL = facingBL * facingBL * 0.34;
     float rimHighlight = rimBand * (0.22 + dirTL + dirBR + dirBL);
     glassColor += vec3(rimHighlight);
   } else {
-    float vibrancyGate = clamp(uMaterial.x * 4.5 + uBlur * 0.15 + (1.0 - bezelProgress) * 0.45, 0.0, 1.0);
-    float satBoost = mix(1.0, materialVariant < 1.5 ? 1.14 : 1.08, vibrancyGate);
-    float luma = dot(glassColor, vec3(0.2126, 0.7152, 0.0722));
-    glassColor = clamp(mix(vec3(luma), glassColor, satBoost), 0.0, 1.0);
     glassColor = mix(glassColor, uMaterial.yzw, clamp(uMaterial.x, 0.0, 1.0));
 
-    // Subtle grazing Fresnel lift strictly inside the bevel meniscus
-    // (multiply+sqrt chain replaces fractional `pow()` in the hot optical loop)
-    if (distFromEdge < bezelWidth) {
-      float fresnelBase = clamp(1.0 - profileHeight, 0.0, 1.0);
-      float fb2 = fresnelBase * fresnelBase;
-      float fresnel = fresnelBase > 1e-5
-          ? mix(fb2, fb2 * sqrt(fresnelBase), 0.4)
-          : 0.0;
-      glassColor += vec3(0.97, 0.985, 1.0) * (fresnel * (materialVariant > 1.5 ? 0.045 : 0.035));
-    }
+    // The reference's light (bilalgursen/liquid-glass engine.ts, MIT). dir:
+    // the outward way at this point (y down), ny/nx: where it sits in the body.
+    vec2 refDir = grad2D;
+    vec2 refRel = fragPos - lensCenter;
+    float refNy = refRel.y / max(halfSize.y, 1.0);
+    float refNx = refRel.x / max(halfSize.x, 1.0);
+    float up = clamp(-refDir.y, 0.0, 1.0);
+    float right = clamp(refDir.x, 0.0, 1.0);
+    float left = clamp(-refDir.x, 0.0, 1.0);
+    float down = clamp(refDir.y, 0.0, 1.0);
 
-    // Pointer-tracked radial press illumination (0kzh/glisse press.ts & styles.css):
-    // When pressed, `uDeformation.xy` supplies the touch anchor relative to `lensCenter`,
-    // lighting up the glass directly beneath the finger and following drags.
+    // Top reflection: the upper half a touch darker, warmer at the very top.
+    // Clear glass keeps it to the rim so its body stays see-through (a
+    // travelling tab lens must not dim the content it passes over).
+    float topRefl = (1.0 - smoothstep(-0.05, 0.75, refNy)) * (1.0 - refNx * 0.12) * 0.3 * 0.6 + 0.02;
+    topRefl *= mix(1.0, 1.0 - smoothstep(refBevel * 0.19, refBevel * 0.45, distFromEdge), refClear);
+    glassColor *= refDim(vec3(1.0) - vec3(1.0, 1.0, 0.72) * topRefl);
+
+    // Inner shading: just inside the rim, a wide band on the left, a deep ring.
+    float inner = 0.1;
+    float signedD = -distFromEdge;
+    float innerBand = smoothstep(refBevel * -0.19, refBevel * -0.024, signedD);
+    glassColor *= refDim(vec3(1.0 - innerBand * (up + left * 0.6 + right * 0.3 + down * 0.15) * inner * 2.2));
+    float deepBand = smoothstep(refBevel * -0.73, refBevel * -0.13, signedD);
+    glassColor *= refDim(vec3(1.0 - deepBand * left * inner * 2.0));
+    float ringX = (signedD + refBevel * 0.45) / (refBevel * 0.26);
+    float ring = exp(-ringX * ringX);
+    glassColor *= refDim(vec3(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5));
+
+    // Pointer-tracked press light (0kzh/glisse press.ts): when pressed,
+    // uDeformation.xy is the touch relative to the centre.
     if (isPressed > 0.5) {
-      vec2 pointerLocal = (fragPos - lensCenter) - uDeformation.xy;
+      vec2 pointerLocal = refRel - uDeformation.xy;
       float pressGlowRadius = max(72.0, max(halfSize.x, halfSize.y) * 1.35);
       float normDist = length(pointerLocal) / pressGlowRadius;
       float radialGlow = exp(-normDist * normDist * 1.85);
       glassColor += vec3(0.98, 0.99, 1.0) * (radialGlow * (materialVariant > 1.5 ? 0.13 : 0.10));
     }
 
+    // Rim light + fresnel. A studio light from the right with a softer fill
+    // from the left; a light direction from JS leans it that way (uLightMix).
     float lightMagSq = dot(uLiquidLight.xy, uLiquidLight.xy);
-    vec2 lightDir = lightMagSq >= 0.01
-        ? normalize(uLiquidLight.xy)
-        : normalize(vec2(-0.70710678, -0.70710678));
-    vec2 mirroredLightDir = -lightDir;
-    float dotPrimary = max(dot(grad2D, lightDir), 0.0);
-    float dotOpposite = max(dot(grad2D, mirroredLightDir), 0.0);
+    float lean = lightMagSq >= 0.01 ? 0.4 : 0.0;
+    vec2 lightDir = lightMagSq >= 0.01 ? normalize(uLiquidLight.xy) : vec2(1.0, 0.0);
+    float rimGain = (lightMagSq >= 0.01 && uLiquidLight.z >= 0.0)
+        ? clamp(uLiquidLight.z, 0.0, 1.0) / 0.65
+        : 1.0;
+    float fresnelBase = clamp(1.0 - normal.z, 0.0, 1.0);
+    float fresnel2 = fresnelBase * fresnelBase;
+    float fresnel = fresnel2 * fresnel2 * fresnel2;
+    float rimW = max(0.5, refUnit);
+    float rimLine = 1.0 - smoothstep(0.0, rimW * 1.6, abs(d + rimW * 1.8));
+    float fallY = refRel.y / (30.0 * refUnit);
+    float fall = exp(-fallY * fallY);
+    float studio = right * right * fall * 0.9 + down * down * 0.2 + left * left * 0.55;
+    float lightCos = dot(refDir, lightDir);
+    float facing = clamp(lightCos, 0.0, 1.0);
+    float away = clamp(-lightCos, 0.0, 1.0);
+    float aimed = facing * facing * 0.9 + away * away * 0.55;
+    float rimDir = mix(studio, aimed, lean);
+    float front = mix(right, facing, lean);
+    float back = mix(left, away, lean);
+    vec3 rimCol = mix(vec3(1.0), vec3(0.9), back * 0.85);
+    glassColor += rimCol * (rimLine * rimDir * 0.55 * rimGain + fresnel * front * 0.02);
 
-    float specularFeatherPx = 1.0;
-    float specularOuterMask = 1.0 - smoothstep(0.0, specularFeatherPx, d);
-
-    // Soft inner bevel lip glow inside lit edges (0kzh/glisse optics.ts `glow`)
-    float glowReach = clamp(minHalf * 0.13, 2.5, 5.8);
-    if (distFromEdge < glowReach) {
-      float glowT = 1.0 - distFromEdge / glowReach;
-      float glowDir = max(dotPrimary, 0.55 * dotOpposite);
-      float innerLipGlow = glowT * glowT * glowDir * (materialVariant > 1.5 ? 0.052 : 0.068);
-      glassColor += vec3(0.98, 0.99, 1.0) * (innerLipGlow * specularOuterMask);
-    }
-
-    // Luminance-gated environment edge reflection + iOS 26.1 3x-measured bowed
-    // corner-widened rim (`RIM_WIDTH = 1.22`, `sqrt(max(1, facing))`, `1 - along^1.5`)
-    float baseRimWidthPx = materialVariant > 1.5 ? 1.22 : 1.30;
-    float cornerFacing = max(dotPrimary, dotOpposite) * 1.41421356;
-    float rimWidthPx = baseRimWidthPx * sqrt(max(1.0, cornerFacing));
-    float specularInnerMask = 1.0 - smoothstep(rimWidthPx, rimWidthPx + specularFeatherPx, distFromEdge);
-    float rimBandMask = specularOuterMask * specularInnerMask;
-    if (rimBandMask > 0.001) {
-      float reflectionOffset = materialVariant > 1.5 ? 16.0 : 18.0;
-      vec2 reflectedUv = clamp(uv + grad2D * reflectionOffset / max(uSurfaceSize, vec2(1.0)), 0.002, 0.998);
-      vec3 reflectedColor = texture(uTexture, reflectedUv).rgb;
-      float refractedLuma = dot(refractedColor, vec3(0.2126, 0.7152, 0.0722));
-      float reflectedLuma = dot(reflectedColor, vec3(0.2126, 0.7152, 0.0722));
-      float reflectionPresence = smoothstep(0.20, 0.85, reflectedLuma);
-      float refractionAcceptance = 1.0 - smoothstep(0.35, 0.85, refractedLuma);
-      float reflectionBlend = reflectionPresence * refractionAcceptance;
-      vec3 edgeSpecularColor = mix(refractedColor, reflectedColor, reflectionBlend);
-
-      float along = clamp(distFromEdge / max(rimWidthPx, specularFeatherPx), 0.0, 1.0);
-      float bowedProfile = max(1.0 - along * sqrt(along), 0.0);
-      float primaryStrength = bowedProfile;
-      float oppositeStrength = bowedProfile * (materialVariant > 1.5 ? 0.65 : 0.75);
-      float specSharpMix = materialVariant > 1.5 ? 0.72 : 0.36;
-      float dp2 = dotPrimary * dotPrimary;
-      float do2 = dotOpposite * dotOpposite;
-      float sharpPrimary = dotPrimary > 1e-5 ? mix(dp2, dp2 * sqrt(dotPrimary), specSharpMix) : 0.0;
-      float sharpOpposite = dotOpposite > 1e-5 ? mix(do2, do2 * sqrt(dotOpposite), specSharpMix) : 0.0;
-      float sidePrimary = clamp(dotPrimary * 1.41421356, 0.0, 1.0);
-      float sideOpposite = clamp(dotOpposite * 1.41421356, 0.0, 1.0);
-      float primaryLobe = mix(sharpPrimary, sidePrimary * sidePrimary, 0.34);
-      float oppositeLobe = mix(sharpOpposite, sideOpposite * sideOpposite, 0.30);
-      float primarySpec = clamp(primaryLobe * primaryStrength, 0.0, 1.0);
-      float oppositeSpec = clamp(oppositeLobe * oppositeStrength, 0.0, 1.0);
-      float combinedRimSpec = clamp((primarySpec + oppositeSpec) * rimBandMask, 0.0, 1.0);
-      float whiteSpecOpacity = (lightMagSq >= 0.01 && uLiquidLight.z >= 0.0)
-          ? clamp(uLiquidLight.z, 0.0, 1.0)
-          : (materialVariant > 1.5 ? 0.50 : 0.56);
-      glassColor = mix(glassColor, edgeSpecularColor, combinedRimSpec);
-      glassColor += vec3(1.0) * (combinedRimSpec * whiteSpecOpacity);
-    }
+    // Caustic: warm light gathering inside the bottom edge.
+    glassColor += vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, 1.0 - refH) * down * 0.08;
   }
 
   // D) Clean Hairline Micro-Contour (eliminates dirty gray borders in light mode)
   float outerContourStrength = optInMaterial
       ? (materialVariant > 1.5 ? 0.030 : 0.040)
       : 0.42;
-  float outerDarkContour = exp(-pow((d + 0.15) / (optInMaterial ? 0.42 : 0.52), 2.0)) * outerContourStrength;
+  float contourT = (d + 0.15) / (optInMaterial ? 0.42 : 0.52);
+  float outerDarkContour = exp(-contourT * contourT) * outerContourStrength;
   glassColor *= (1.0 - outerDarkContour);
 
   // Anti-aliased silhouette blend with background

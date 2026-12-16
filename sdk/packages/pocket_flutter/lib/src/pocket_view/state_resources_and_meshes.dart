@@ -347,8 +347,13 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
         if (!mounted || _isDisposed) return;
         final failedAssets = <String>[];
         for (var index = 0; index < results.length; index++) {
-          if (!results[index]) {
-            failedAssets.add(initialAssetNames[index]);
+          final assetName = initialAssetNames[index];
+          if (!results[index] &&
+              !(widget.packageSource?.isDeferredUnmaterializedAsset(
+                    assetName,
+                  ) ??
+                  false)) {
+            failedAssets.add(assetName);
           }
         }
         if (failedAssets.isNotEmpty) {
@@ -631,15 +636,61 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
     }
   }
 
-  String? _resolveExternalPackagePath(String asset) {
-    final source = widget.packageSource;
-    if (source == null || asset.isEmpty) return null;
-    final candidates = <String>[
+  Set<String> _packageAssetAliases(String asset) {
+    if (asset.isEmpty) return const <String>{};
+    return <String>{
       asset,
       if (!asset.startsWith('assets/')) 'assets/$asset',
       if (asset.startsWith('assets/')) asset.substring('assets/'.length),
-    ];
-    for (final candidate in candidates) {
+    };
+  }
+
+  void _didUpdatePackageSource(
+    PocketPackageSource? oldSource,
+    PocketPackageSource? nextSource,
+  ) {
+    if (nextSource == null) return;
+    final oldPaths = oldSource?.assetPaths ?? const <String, String>{};
+    final nextPaths = nextSource.assetPaths;
+    if (mapEquals(oldPaths, nextPaths) &&
+        setEquals(
+          oldSource?.deferredAssets ?? const <String>{},
+          nextSource.deferredAssets,
+        )) {
+      return;
+    }
+    final refreshedAliases = <String>{};
+    final replacedAliases = <String>{};
+    for (final entry in nextPaths.entries) {
+      final previousPath = oldPaths[entry.key];
+      if (previousPath != entry.value) {
+        final aliases = _packageAssetAliases(entry.key);
+        refreshedAliases.addAll(aliases);
+        if (previousPath != null) {
+          replacedAliases.addAll(aliases);
+        }
+      }
+    }
+    if (refreshedAliases.isEmpty) return;
+    if (replacedAliases.isNotEmpty) {
+      _releaseImages(replacedAliases);
+    }
+    _failedImages.removeAll(refreshedAliases);
+    _failedVideos.removeWhere((item) => refreshedAliases.contains(item.asset));
+    _videoFailureAssets.removeWhere(
+      (_, asset) => refreshedAliases.contains(asset),
+    );
+    if (_started && !_isDisposed && mounted) {
+      unawaited(_requestResources(_frame));
+      _markSceneNeedsBuild();
+      _wakeTicker();
+    }
+  }
+
+  String? _resolveExternalPackagePath(String asset) {
+    final source = widget.packageSource;
+    if (source == null || asset.isEmpty) return null;
+    for (final candidate in _packageAssetAliases(asset)) {
       final path = source.pathForAsset(candidate);
       if (path != null) return path;
     }
@@ -704,6 +755,14 @@ extension _PocketViewStateResourcesAndMeshes on _PocketViewState {
     try {
       final ui.Image decoded;
       final packagePath = _resolveExternalPackagePath(asset);
+      if (packagePath == null &&
+          (widget.packageSource?.isDeferredUnmaterializedAsset(asset) ??
+              false)) {
+        if ((_imageEpochs[asset] ?? 0) == epoch) {
+          _failedImages.add(asset);
+        }
+        return false;
+      }
       final Uint8List imageBytes;
       if (packagePath != null) {
         imageBytes = await File(packagePath).readAsBytes();

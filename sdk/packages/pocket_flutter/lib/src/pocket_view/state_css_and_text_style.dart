@@ -1,5 +1,27 @@
 part of '../pocket_view.dart';
 
+final RegExp _cssHexBodyRegex = RegExp(r'^[0-9a-fA-F]+$');
+
+final RegExp _cssColorFuncRegex = RegExp(
+  r'^(rgba?|hsla?)\(([\s\S]*)\)$',
+  caseSensitive: false,
+);
+
+final RegExp _cssNumOrPercentRegex = RegExp(
+  r'^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$',
+);
+
+final RegExp _cssHueRegex = RegExp(
+  r'^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$',
+  caseSensitive: false,
+);
+
+final RegExp _cssPercentRegex = RegExp(
+  r'^([+-]?(?:\d+\.?\d*|\.\d+))%$',
+);
+
+final RegExp _cssWhitespaceRegex = RegExp(r'\s+');
+
 extension _PocketViewStateTextStyle on _PocketViewState {
   Rect? _textInputRectFromRaw(Object? rawRect) {
     final rect = rawRect is Map ? Map<String, dynamic>.from(rawRect) : null;
@@ -66,18 +88,18 @@ extension _PocketViewStateTextStyle on _PocketViewState {
     if (slashParts.length > 2) return null;
     final left = slashParts[0].trim();
     if (left.isEmpty) return null;
-    final channels = left.split(_PocketViewState._cssWhitespaceRegex);
+    final channels = left.split(_cssWhitespaceRegex);
     if (channels.length != 3) return null;
     if (slashParts.length == 2) {
       final alpha = slashParts[1].trim();
-      if (alpha.isEmpty || _PocketViewState._cssWhitespaceRegex.hasMatch(alpha)) return null;
+      if (alpha.isEmpty || _cssWhitespaceRegex.hasMatch(alpha)) return null;
       return (channels, alpha);
     }
     return (channels, null);
   }
 
   int? _parseCssRgbChannel(String token) {
-    final match = _PocketViewState._cssNumOrPercentRegex.firstMatch(token);
+    final match = _cssNumOrPercentRegex.firstMatch(token);
     if (match == null) return null;
     final num = double.tryParse(match.group(1)!);
     if (num == null || !num.isFinite) return null;
@@ -87,7 +109,7 @@ extension _PocketViewStateTextStyle on _PocketViewState {
 
   int? _parseCssAlpha(String? token) {
     if (token == null) return 255;
-    final match = _PocketViewState._cssNumOrPercentRegex.firstMatch(token);
+    final match = _cssNumOrPercentRegex.firstMatch(token);
     if (match == null) return null;
     final num = double.tryParse(match.group(1)!);
     if (num == null || !num.isFinite) return null;
@@ -96,7 +118,7 @@ extension _PocketViewStateTextStyle on _PocketViewState {
   }
 
   double? _parseCssHueDeg(String token) {
-    final match = _PocketViewState._cssHueRegex.firstMatch(token);
+    final match = _cssHueRegex.firstMatch(token);
     if (match == null) return null;
     final num = double.tryParse(match.group(1)!);
     if (num == null || !num.isFinite) return null;
@@ -112,7 +134,7 @@ extension _PocketViewStateTextStyle on _PocketViewState {
   }
 
   double? _parseCssHslPercent(String token) {
-    final match = _PocketViewState._cssPercentRegex.firstMatch(token);
+    final match = _cssPercentRegex.firstMatch(token);
     if (match == null) return null;
     final num = double.tryParse(match.group(1)!);
     if (num == null || !num.isFinite) return null;
@@ -156,7 +178,7 @@ extension _PocketViewStateTextStyle on _PocketViewState {
     if (trimmed.toLowerCase() == 'transparent') return Colors.transparent;
     if (trimmed.startsWith('#')) {
       var hex = trimmed.substring(1);
-      if (!_PocketViewState._cssHexBodyRegex.hasMatch(hex)) return null;
+      if (!_cssHexBodyRegex.hasMatch(hex)) return null;
       if (hex.length == 3 || hex.length == 4) {
         hex = hex.split('').map((c) => '$c$c').join();
       }
@@ -172,7 +194,7 @@ extension _PocketViewStateTextStyle on _PocketViewState {
         (parsed >> 8) & 0xff,
       );
     }
-    final match = _PocketViewState._cssColorFuncRegex.firstMatch(trimmed);
+    final match = _cssColorFuncRegex.firstMatch(trimmed);
     if (match == null) return null;
     final args = _splitCssColorArgs(match.group(2)!);
     if (args == null) return null;

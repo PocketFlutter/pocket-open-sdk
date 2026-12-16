@@ -87,6 +87,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     });
     registry.registerRequest('plugins.list', (_) => plugins.manifest());
     registry.registerRequest('updates.status', (_) => status());
+    _registerAssetGroupCapabilities(registry);
     if (pocketRemoteCodeEnabled) {
       registry.registerRequest('updates.check', (params) => _check(params));
       registry.registerRequest('updates.apply', (params) => _apply(params));
@@ -96,9 +97,15 @@ extension _PocketSessionBridgeAndMount on PocketSession {
       plugins.register(provider);
     }
     _memoryLimits = config.memoryLimits.admit(manifest.memoryLimits);
+    final optionalCapabilities = package?.hasAssetGroups == true
+        ? <String>{
+            ...manifest.optionalCapabilities,
+            ..._pocketSessionAssetGroupCapabilities,
+          }
+        : manifest.optionalCapabilities;
     final negotiated = plugins.negotiate(
       required: manifest.requiredCapabilities,
-      optional: manifest.optionalCapabilities,
+      optional: optionalCapabilities,
       requestedPermissions: manifest.declaredPermissions,
     );
     _negotiatedCapabilities = negotiated;
@@ -483,6 +490,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     }
     _healthTimer?.cancel();
     _startupTimer?.cancel();
+    _cancelAllAssetGroupTasks();
     final previous = active;
     final targetGeneration = generation + 1;
     var generationAdvanced = false;
@@ -587,6 +595,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     _mountTimer = null;
     _healthTimer?.cancel();
     _startupTimer?.cancel();
+    _cancelAllAssetGroupTasks();
     final embeddedFallback = _downloadOnOpen ? null : _embeddedRollbackFallback;
     _embeddedRollbackFallback = null;
     _resetCacheOnHealth = false;
@@ -715,6 +724,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     _healthTimer?.cancel();
     _startupTimer?.cancel();
     _mountTimer?.cancel();
+    _cancelAllAssetGroupTasks();
     _download?.cancel();
     _download = null;
     _updates?.dispose();

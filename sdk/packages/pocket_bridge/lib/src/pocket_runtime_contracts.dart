@@ -182,6 +182,193 @@ final class PocketUpdateProgress {
 typedef PocketUpdateProgressCallback =
     void Function(PocketUpdateProgress progress);
 
+/// Availability state of a signed story/scene asset group on disk.
+enum PocketAssetGroupAvailability {
+  ready,
+  partial,
+  missing,
+  downloading,
+}
+
+/// Priority lane for on-demand vs background prefetch asset group transfers.
+enum PocketAssetGroupPriority {
+  high,
+  low,
+}
+
+/// Structured outcome codes returned to guest JS by `ensureReady` / `prefetch`.
+enum PocketAssetGroupFetchCode {
+  ready('ready'),
+  offline('offline'),
+  networkError('network_error'),
+  insufficientStorage('insufficient_storage'),
+  verificationFailed('verification_failed'),
+  unknownGroup('unknown_group'),
+  cancelled('cancelled');
+
+  const PocketAssetGroupFetchCode(this.wireCode);
+
+  final String wireCode;
+}
+
+/// Per-group deduplicated byte/file readiness summary.
+final class PocketAssetGroupDetail {
+  const PocketAssetGroupDetail({
+    required this.groupId,
+    required this.state,
+    required this.readyBytes,
+    required this.totalBytes,
+    required this.remainingBytes,
+    required this.readyFiles,
+    required this.totalFiles,
+    this.deps = const <String>[],
+  });
+
+  final String groupId;
+  final PocketAssetGroupAvailability state;
+  final int readyBytes;
+  final int totalBytes;
+  final int remainingBytes;
+  final int readyFiles;
+  final int totalFiles;
+  final List<String> deps;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'groupId': groupId,
+    'state': state.name,
+    'readyBytes': readyBytes,
+    'totalBytes': totalBytes,
+    'remainingBytes': remainingBytes,
+    'readyFiles': readyFiles,
+    'totalFiles': totalFiles,
+    'deps': deps,
+  };
+}
+
+/// Aggregate deduplicated readiness snapshot across one or more asset groups
+/// and their transitive `deps` closure.
+final class PocketAssetGroupStatus {
+  const PocketAssetGroupStatus({
+    required this.configured,
+    required this.groupIds,
+    required this.resolvedGroupIds,
+    required this.state,
+    required this.readyBytes,
+    required this.totalBytes,
+    required this.remainingBytes,
+    required this.readyFiles,
+    required this.totalFiles,
+    this.unknownGroups = const <String>[],
+    this.groups = const <String, PocketAssetGroupDetail>{},
+  });
+
+  final bool configured;
+  final List<String> groupIds;
+  final List<String> resolvedGroupIds;
+  final List<String> unknownGroups;
+  final PocketAssetGroupAvailability state;
+  final int readyBytes;
+  final int totalBytes;
+  final int remainingBytes;
+  final int readyFiles;
+  final int totalFiles;
+  final Map<String, PocketAssetGroupDetail> groups;
+
+  bool get ok => unknownGroups.isEmpty;
+  String get code => unknownGroups.isEmpty ? 'ready' : 'unknown_group';
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'configured': configured,
+    'ok': ok,
+    'code': code,
+    'groupIds': groupIds,
+    'resolvedGroupIds': resolvedGroupIds,
+    'unknownGroups': unknownGroups,
+    'state': state.name,
+    'readyBytes': readyBytes,
+    'totalBytes': totalBytes,
+    'remainingBytes': remainingBytes,
+    'readyFiles': readyFiles,
+    'totalFiles': totalFiles,
+    'groups': <String, dynamic>{
+      for (final entry in groups.entries) entry.key: entry.value.toJson(),
+    },
+  };
+}
+
+/// Progress snapshot emitted while downloading/verifying an asset group closure.
+final class PocketAssetGroupsProgress {
+  const PocketAssetGroupsProgress({
+    required this.groupIds,
+    required this.stage,
+    required this.downloadedBytes,
+    required this.totalBytes,
+    required this.readyFiles,
+    required this.totalFiles,
+  });
+
+  final List<String> groupIds;
+  final String stage;
+  final int downloadedBytes;
+  final int totalBytes;
+  final int readyFiles;
+  final int totalFiles;
+
+  double? get fraction => totalBytes <= 0
+      ? (stage == 'ready' ? 1.0 : null)
+      : (downloadedBytes / totalBytes).clamp(0.0, 1.0).toDouble();
+
+  Map<String, dynamic> toJson({String? requestId}) => <String, dynamic>{
+    if (requestId != null) 'requestId': requestId,
+    if (requestId != null) 'taskId': requestId,
+    'groupIds': groupIds,
+    'stage': stage,
+    'downloadedBytes': downloadedBytes,
+    'totalBytes': totalBytes,
+    'readyFiles': readyFiles,
+    'totalFiles': totalFiles,
+    'fraction': fraction,
+  };
+}
+
+typedef PocketAssetGroupsProgressCallback =
+    void Function(PocketAssetGroupsProgress progress);
+
+typedef PocketAssetMaterializedCallback =
+    void Function(Set<String> newlyMaterializedAssets);
+
+/// Final result of an `ensureReady` or `prefetch` operation for asset groups.
+final class PocketAssetGroupsFetchResult {
+  const PocketAssetGroupsFetchResult({
+    required this.code,
+    required this.status,
+    this.downloadedBytes = 0,
+    this.downloadedFiles = 0,
+    this.reusedFiles = 0,
+    this.message,
+  });
+
+  final PocketAssetGroupFetchCode code;
+  final PocketAssetGroupStatus status;
+  final int downloadedBytes;
+  final int downloadedFiles;
+  final int reusedFiles;
+  final String? message;
+
+  bool get ok => code == PocketAssetGroupFetchCode.ready;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    ...status.toJson(),
+    'ok': ok,
+    'code': code.wireCode,
+    'downloadedBytes': downloadedBytes,
+    'downloadedFiles': downloadedFiles,
+    'reusedFiles': reusedFiles,
+    'status': status.toJson(),
+    if (message != null) 'message': message,
+  };
+}
+
 /// Optional sink interface implemented by `package:pocket_diagnostics` so
 /// L0 `pocket_sdk` remains decoupled from persistent crash storage.
 abstract interface class PocketDiagnosticsSink {
@@ -226,6 +413,7 @@ abstract interface class PocketAdmittedPackage {
   int get entrySize;
   Map<String, dynamic>? get worker;
   PocketGuestManifest get guestManifest;
+  bool get hasAssetGroups;
   bool get needsActivation;
   bool get isRollback;
   Map<String, dynamic> toSummaryJson();
@@ -297,6 +485,20 @@ abstract interface class PocketUpdateDriver {
     bool checkLatest = true,
     PocketCancellationToken? cancellation,
     PocketAdmittedPackage? mountedPackage,
+  });
+
+  Future<PocketAssetGroupStatus> inspectAssetGroups({
+    required PocketAdmittedPackage mountedPackage,
+    required List<String> groupIds,
+  });
+
+  Future<PocketAssetGroupsFetchResult> ensureAssetGroups({
+    required PocketAdmittedPackage mountedPackage,
+    required List<String> groupIds,
+    PocketAssetGroupPriority priority = PocketAssetGroupPriority.high,
+    PocketCancellationToken? cancellation,
+    PocketAssetGroupsProgressCallback? onProgress,
+    PocketAssetMaterializedCallback? onAssetsMaterialized,
   });
 }
 

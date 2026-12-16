@@ -544,6 +544,7 @@ class _PocketViewState extends State<PocketView>
   @override
   void initState() {
     super.initState();
+    _controller._setAttachedPackageAssetResolver(_resolveExternalPackagePath);
     unawaited(_PocketGlassFilterState.prewarmShaders());
     WidgetsBinding.instance.addObserver(this);
     PaintingBinding.instance.systemFonts.addListener(_onSystemFontsChanged);
@@ -682,6 +683,9 @@ class _PocketViewState extends State<PocketView>
             compositorViewportChanged)) {
       _scheduleSafeAreaReport();
     }
+    if (!identical(oldWidget.packageSource, widget.packageSource)) {
+      _didUpdatePackageSource(oldWidget.packageSource, widget.packageSource);
+    }
     if (oldWidget.active != widget.active) _syncGuestActivity();
     final wasCollecting =
         oldWidget.showDebugFps || oldWidget.onPerformanceSample != null;
@@ -785,31 +789,10 @@ class _PocketViewState extends State<PocketView>
     defaultValue: true,
   );
 
-  static final RegExp _cssHexBodyRegex = RegExp(r'^[0-9a-fA-F]+$');
-
-  static final RegExp _cssColorFuncRegex = RegExp(
-    r'^(rgba?|hsla?)\(([\s\S]*)\)$',
-    caseSensitive: false,
-  );
-
-  static final RegExp _cssNumOrPercentRegex = RegExp(
-    r'^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$',
-  );
-
-  static final RegExp _cssHueRegex = RegExp(
-    r'^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$',
-    caseSensitive: false,
-  );
-
-  static final RegExp _cssPercentRegex = RegExp(
-    r'^([+-]?(?:\d+\.?\d*|\.\d+))%$',
-  );
-
-  static final RegExp _cssWhitespaceRegex = RegExp(r'\s+');
-
   @override
   void dispose() {
     _isDisposed = true;
+    _controller._setAttachedPackageAssetResolver(null);
     if (!_disposeSignal.isCompleted) _disposeSignal.complete();
     PaintingBinding.instance.systemFonts.removeListener(_onSystemFontsChanged);
     WidgetsBinding.instance.removeObserver(this);

@@ -256,6 +256,7 @@ final class PocketPackageManifest {
     this.runtimeAbi,
     this.signedAt,
     this.assets = const <String, PocketManifestAsset>{},
+    this.assetGroups,
     this.guestManifest = const PocketGuestManifest(),
     this.worker,
     this.releaseNotes,
@@ -329,6 +330,9 @@ final class PocketPackageManifest {
           ? (json['signedAt'] as num).toInt()
           : null,
       assets: Map<String, PocketManifestAsset>.unmodifiable(assets),
+      assetGroups: json['assetGroups'] == null
+          ? null
+          : PocketAssetGroupsManifest.fromJson(json['assetGroups']),
       guestManifest: PocketGuestManifest.fromJson(guestJson),
       worker: json['worker'] == null
           ? null
@@ -356,6 +360,7 @@ final class PocketPackageManifest {
   final List<PocketManifestFile> files;
   final PocketManifestBundle? bundle;
   final Map<String, PocketManifestAsset> assets;
+  final PocketAssetGroupsManifest? assetGroups;
   final PocketGuestManifest guestManifest;
 
   /// Signed worker bytecode/declaration, linked to a verified loose asset.
@@ -387,6 +392,7 @@ final class PocketPackageManifest {
       'files': files.map((file) => file.toJson()).toList(growable: false),
       if (bundle != null) 'bundle': bundle!.toJson(),
       if (sortedAssets.isNotEmpty) 'assets': sortedAssets,
+      if (assetGroups != null) 'assetGroups': assetGroups!.toJson(),
       ...guestManifest.toJson(),
       if (worker != null) 'worker': worker,
       if (releaseNotes != null) 'releaseNotes': releaseNotes,
@@ -555,6 +561,7 @@ final class PocketPackageManifest {
         code: 'manifest-worker',
       );
     }
+    assetGroups?.validateAgainstAssets(assets: assets, worker: worker);
     final total = byHash.values.fold<int>(0, (sum, file) => sum + file.size);
     if (total > maxTotalBytes ||
         byHash.values.any(

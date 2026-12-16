@@ -249,6 +249,23 @@ extension _PocketViewStateVideo on _PocketViewState {
     if (!_loadingVideos.add(op.id)) return;
     _loadingVideoAssets[op.id] = op.asset;
     final packagePath = _resolveExternalPackagePath(op.asset);
+    if (packagePath == null &&
+        (widget.packageSource?.isDeferredUnmaterializedAsset(op.asset) ??
+            false)) {
+      _loadingVideos.remove(op.id);
+      _loadingVideoAssets.remove(op.id);
+      _videoSourceKinds[op.id] = 'file';
+      _rememberFailedVideo(op.id, op.asset);
+      _emitVideoState(
+        op.id,
+        asset: op.asset,
+        state: 'error',
+        sourceKind: 'file',
+        error: 'Deferred package video asset "${op.asset}" is not materialized',
+      );
+      _dropVideoEpochIfIdle(op.id);
+      return;
+    }
     final sourceKind = packagePath != null ? 'file' : 'asset';
     _videoSourceKinds[op.id] = sourceKind;
     _emitVideoState(

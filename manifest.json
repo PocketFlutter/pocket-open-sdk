@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.46",
+  "sdkVersion": "0.1.48",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -41,28 +41,28 @@
   "nativeBinaries": [
     {
       "path": "sdk/packages/pocket_flutter/android/src/main/jniLibs/arm64-v8a/libpocket_flutter.so",
-      "bytes": 2685096,
-      "sha256": "50f21b32d58c41f47ed43a6dba8d1a059300bb29240cc09f73430e3020b08088"
+      "bytes": 3193896,
+      "sha256": "9dec9f7eefc9ab176ca56e887e00674ba0c8cd9c11541a694cfbc0f66c33bfb0"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/Info.plist",
       "bytes": 1141,
-      "sha256": "a647c13fce833a014efa658d325622887ea3726f2c7a15c40333d0bc4e0036c8"
+      "sha256": "b72a0e59604b7a961ba62875692bbedbd15d7503f49e0cc140d6121ca4a01752"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 15259144,
-      "sha256": "c5b130af0e1fd0d01aa766464f4f67e6a5670a8a8c2c01035c771d0dc0c0cd78"
+      "bytes": 15356984,
+      "sha256": "891b6b9f6f22a3ecc837a9b3afba884155dc058d80c7f9942a78512858a111a8"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 15261472,
-      "sha256": "0b69387086e98c5b87af931ace13940831d8ec51be17e5bcf702e37b92a86ff6"
+      "bytes": 15358560,
+      "sha256": "6a6ac702e16c7b4cc93377504c3dc0b2a51001b0d654bcaa7d3ea2dc1a182697"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 15455200,
-      "sha256": "76317c716b07ae53ed46d593fff8e78a1e37acf55a91313cc8d8e21bd147e25e"
+      "bytes": 15555816,
+      "sha256": "5d3165a7e64c7708f9a1d171949a2c696174dde4a80d4d8303b96de40be0c961"
     }
   ]
 }

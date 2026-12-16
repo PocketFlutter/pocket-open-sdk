@@ -186,7 +186,7 @@ final class PocketPackageStore {
     required PocketCancellationToken cancellation,
     int maxBytes = 256 * 1024 * 1024,
     void Function(int received)? onBytes,
-  }) async {
+  }) => _withBlobWriteLock(file.sha256, () async {
     await initialize();
     final cached = await validBlob(file, cancellation: cancellation);
     if (cached != null) return cached;
@@ -240,7 +240,7 @@ final class PocketPackageStore {
       await _deleteUnlinkedIfPresent(temporary);
       rethrow;
     }
-  }
+  });
 
   File _partialBlobFile(String sha256) =>
       File(path.join(_blobs.path, '.partial-$sha256'));
@@ -285,7 +285,7 @@ final class PocketPackageStore {
     int resumeOffset = 0,
     int maxBytes = 256 * 1024 * 1024,
     void Function(int totalReceived)? onBytes,
-  }) async {
+  }) => _withBlobWriteLock(file.sha256, () async {
     await initialize();
     final cached = await validBlob(file, cancellation: cancellation);
     if (cached != null) return cached;
@@ -377,7 +377,7 @@ final class PocketPackageStore {
       }
       rethrow;
     }
-  }
+  });
 
   /// Seeds a single in-memory byte slice into `_blobs/<sha256>` if not already
   /// cached, returning its content-addressed [PocketManifestFile] descriptor.
@@ -506,7 +506,7 @@ final class PocketPackageStore {
           maxOutputBytes: maxTotalBytes,
         );
         cancellation.throwIfCancelled();
-        final nativeOutput = await _indexNativeBundleFiles(
+        final nativeOutput = await _indexNativeBundleFilesImpl(
           extractionDirectory: extractionDirectory,
           expectedFiles: expectedFiles,
           maxTotalBytes: maxTotalBytes,
@@ -633,120 +633,6 @@ final class PocketPackageStore {
         await _deleteUnlinkedIfPresent(extractionDirectory);
       } on FileSystemException {}
     }
-  }
-
-  Future<({Map<String, File> files, int totalBytes})> _indexNativeBundleFiles({
-    required Directory extractionDirectory,
-    required List<PocketManifestFile> expectedFiles,
-    required int maxTotalBytes,
-  }) async {
-    final rootType = await FileSystemEntity.type(
-      extractionDirectory.path,
-      followLinks: false,
-    );
-    if (rootType != FileSystemEntityType.directory) {
-      throw const PocketPackageException(
-        'native bundle extractor replaced its destination directory',
-        code: 'bundle-content',
-      );
-    }
-    final canonicalDest = path.canonicalize(
-      await extractionDirectory.resolveSymbolicLinks(),
-    );
-
-    final aliases = <String, String>{};
-    void addAlias(String name, String sha256) {
-      final normalized = name.replaceAll('\\', '/');
-      _validateAssetName(normalized);
-      final previous = aliases[normalized];
-      if (previous != null && previous != sha256) {
-        throw const PocketPackageException(
-          'native bundle entries have ambiguous signed paths',
-          code: 'bundle-content',
-        );
-      }
-      aliases[normalized] = sha256;
-    }
-
-    for (final file in expectedFiles) {
-      addAlias(file.url, file.sha256);
-      addAlias('blobs/${file.sha256}', file.sha256);
-      addAlias(file.sha256, file.sha256);
-    }
-
-    final files = <String, File>{};
-    var totalBytes = 0;
-    await for (final entity in extractionDirectory.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      final relative = path.relative(
-        entity.path,
-        from: extractionDirectory.path,
-      );
-      if (path.isAbsolute(relative) ||
-          relative == '..' ||
-          relative.startsWith('..${path.separator}')) {
-        throw const PocketPackageException(
-          'native bundle extractor returned a path outside its destination',
-          code: 'bundle-content',
-        );
-      }
-      final normalized = relative.replaceAll(path.separator, '/');
-      _validateAssetName(normalized);
-      final type = await FileSystemEntity.type(entity.path, followLinks: false);
-      if (type == FileSystemEntityType.directory) {
-        final resolvedDir = path.canonicalize(
-          await Directory(entity.path).resolveSymbolicLinks(),
-        );
-        if (!path.isWithin(canonicalDest, resolvedDir)) {
-          throw const PocketPackageException(
-            'native bundle extractor returned a directory outside destination',
-            code: 'bundle-content',
-          );
-        }
-        continue;
-      }
-      if (type != FileSystemEntityType.file) {
-        throw PocketPackageException(
-          'native bundle extractor returned an unsupported entry $normalized',
-          code: 'bundle-content',
-        );
-      }
-      final file = File(entity.path);
-      final resolvedFile = path.canonicalize(
-        await file.resolveSymbolicLinks(),
-      );
-      if (!path.isWithin(canonicalDest, resolvedFile)) {
-        throw const PocketPackageException(
-          'native bundle extractor returned a file outside destination',
-          code: 'bundle-content',
-        );
-      }
-      final sha256 = aliases[normalized];
-      if (sha256 == null || files.containsKey(sha256)) {
-        throw PocketPackageException(
-          'native bundle entries differ from the signed file set at $normalized',
-          code: 'bundle-content',
-        );
-      }
-      final size = await file.length();
-      totalBytes += size;
-      if (totalBytes > maxTotalBytes) {
-        throw const PocketPackageException(
-          'native bundle output exceeds the configured size limit',
-          code: 'bundle-content',
-        );
-      }
-      files[sha256] = file;
-    }
-    if (files.length != expectedFiles.length) {
-      throw const PocketPackageException(
-        'native bundle is missing signed files',
-        code: 'bundle-content',
-      );
-    }
-    return (files: files, totalBytes: totalBytes);
   }
 
   /// Seeds content-addressed blobs into `_blobs/<sha256>` from an already-staged
@@ -961,4 +847,49 @@ final class PocketPackageStore {
   ]) => _pruneInactiveVersionsImpl(applicationId, keep, verifier);
 
   Future<String?> readPointerId(String name) => _readPointerId(name);
+
+  void protectVersion(String versionId) => _protectVersionImpl(versionId);
+
+  void unprotectVersion(String versionId) => _unprotectVersionImpl(versionId);
+
+  Future<void> writeArtifactOrigin(
+    PocketPackage package, {
+    required Uri originManifestUri,
+    required Uri artifactManifestUri,
+  }) => _writeArtifactOriginImpl(
+    package,
+    originManifestUri: originManifestUri,
+    artifactManifestUri: artifactManifestUri,
+  );
+
+  Future<PocketArtifactOrigin?> readArtifactOrigin(PocketPackage package) =>
+      _readArtifactOriginImpl(package);
+
+  Future<bool> verifyMaterializedLooseAsset(
+    PocketPackage package, {
+    required String assetName,
+    required PocketManifestAsset expected,
+    bool verifyHash = true,
+    PocketCancellationToken? cancellation,
+  }) => _verifyMaterializedLooseAssetImpl(
+    package,
+    assetName: assetName,
+    expected: expected,
+    verifyHash: verifyHash,
+    cancellation: cancellation,
+  );
+
+  Future<File> materializeLooseAssetFromBlob({
+    required PocketPackage package,
+    required String assetName,
+    required PocketManifestAsset expected,
+    required File verifiedBlobFile,
+    PocketCancellationToken? cancellation,
+  }) => _materializeLooseAssetFromBlobImpl(
+    package: package,
+    assetName: assetName,
+    expected: expected,
+    verifiedBlobFile: verifiedBlobFile,
+    cancellation: cancellation,
+  );
 }

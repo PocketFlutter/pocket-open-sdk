@@ -98,14 +98,40 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     }
     await PocketPackageStore._ensureRealDirectory(directory);
     try {
+      final bootAssets = requiredBootAssetNames(signed.payload);
+      final stageableAssets = <MapEntry<String, (PocketManifestAsset, File)>>[];
+      for (final item in signed.payload.assets.entries) {
+        _validateAssetName(item.key);
+        File? blob = blobs[item.value.sha256];
+        if (blob == null && !bootAssets.contains(item.key)) {
+          blob = await validBlob(
+            PocketManifestFile(
+              sha256: item.value.sha256,
+              size: item.value.size,
+              url: 'blobs/${item.value.sha256}',
+            ),
+            cancellation: cancellation,
+          );
+        }
+        if (blob == null) {
+          if (bootAssets.contains(item.key)) {
+            throw PocketPackageException(
+              'missing asset ${item.key}',
+              code: 'asset-file',
+            );
+          }
+          continue;
+        }
+        stageableAssets.add(MapEntry(item.key, (item.value, blob)));
+      }
       final packageBytes =
           signed.payload.entry.size +
           signed.payload.pak.size +
-          signed.payload.assets.values.fold<int>(
+          stageableAssets.fold<int>(
             0,
-            (sum, asset) => sum + asset.size,
+            (sum, entry) => sum + entry.value.$1.size,
           );
-      final packageFiles = 2 + signed.payload.assets.length;
+      final packageFiles = 2 + stageableAssets.length;
       var assembledBytes = 0;
       var assembledFiles = 0;
       var nextProgressBytes = 256 * 1024;
@@ -165,24 +191,20 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
       );
       assembledFiles++;
       reportAssemblyProgress(force: true);
-      for (final item in signed.payload.assets.entries) {
-        final blob = blobs[item.value.sha256];
-        if (blob == null) {
-          throw PocketPackageException(
-            'missing asset ${item.key}',
-            code: 'asset-file',
-          );
-        }
+      final materialized = <String>{};
+      for (final item in stageableAssets) {
         final target = File(
           path.join(directory.path, 'loose-assets', item.key),
         );
         await target.parent.create(recursive: true);
-        await copyPackageFile(blob, target);
+        await copyPackageFile(item.value.$2, target);
+        materialized.add(item.key);
       }
       return PocketPackage(
         manifest: signed,
         versionId: id,
         directory: directory,
+        materializedAssets: materialized,
       );
     } on Object {
       try {
@@ -237,6 +259,7 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
         code: 'cache-package',
       );
     }
+    package._syncMaterializedAssets(verified.materializedAssets);
     return verified;
   }
 
