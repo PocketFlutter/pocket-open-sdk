@@ -12,6 +12,8 @@ dependencies:
   flutter:
     sdk: flutter
   path_provider: ^2.1.5
+  pocket_audio:
+    path: ../pocket_audio
   pocket_bridge:
     path: ../pocket_bridge
   pocket_diagnostics:

@@ -662,3 +662,15 @@ PocketCapabilityException _readRemoteError(Object? rawError) {
     'SystemUI rejected the platform request',
   );
 }
+
+extension _PocketSystemHostDefaultAudio on _PocketSystemHostState {
+  PocketAppConfig _attachDefaultAudioConfig(PocketAppConfig config) {
+    if (!widget.enableDefaultAudio) return config;
+    return config.copyWith(
+      defaultPluginFactories: <PocketPluginFactory>[
+        ...config.defaultPluginFactories,
+        (controller) => PocketAudioPlugin.forPocketViewController(controller),
+      ],
+    );
+  }
+}

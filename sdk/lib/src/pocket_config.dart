@@ -48,6 +48,7 @@ final class PocketAppConfig {
     this.keyboardButtonMap = const <LogicalKeyboardKey, int>{},
     this.allowedPermissions = const {},
     this.pluginFactories = const [],
+    this.defaultPluginFactories = const [],
     this.additionalCapabilities = const {},
     this.recordingFactory,
     this.diagnostics,
@@ -160,6 +161,11 @@ final class PocketAppConfig {
   final Map<LogicalKeyboardKey, int> keyboardButtonMap;
   final Set<String> allowedPermissions;
   final List<PocketPluginFactory> pluginFactories;
+
+  /// Fallback plugin factories instantiated when no explicit entry in
+  /// [pluginFactories] already registers the same plugin ID or overlapping
+  /// capability, and when [capabilityCeiling] permits at least one capability.
+  final List<PocketPluginFactory> defaultPluginFactories;
   final Set<String> additionalCapabilities;
 
   /// Trusted application handles (2..63) available to SystemUI CompositorSurface.
@@ -199,6 +205,7 @@ final class PocketAppConfig {
   /// existing instances; supplied iterables are snapshotted.
   PocketAppConfig copyWith({
     Iterable<PocketPluginFactory>? pluginFactories,
+    Iterable<PocketPluginFactory>? defaultPluginFactories,
     Iterable<String>? additionalCapabilities,
     PocketMemoryLimits? memoryLimits,
     PocketUpdateSpec? updates,
@@ -243,6 +250,9 @@ final class PocketAppConfig {
     pluginFactories: pluginFactories == null
         ? this.pluginFactories
         : List<PocketPluginFactory>.unmodifiable(pluginFactories),
+    defaultPluginFactories: defaultPluginFactories == null
+        ? this.defaultPluginFactories
+        : List<PocketPluginFactory>.unmodifiable(defaultPluginFactories),
     additionalCapabilities: additionalCapabilities == null
         ? this.additionalCapabilities
         : Set<String>.unmodifiable(additionalCapabilities),
@@ -293,6 +303,9 @@ final class PocketAppConfig {
     keyboardButtonMap: policy.keyboardButtonMap,
     allowedPermissions: policy.allowedPermissions,
     pluginFactories: policy.pluginFactories,
+    defaultPluginFactories: policy.defaultPluginFactories.isNotEmpty
+        ? policy.defaultPluginFactories
+        : defaultPluginFactories,
     additionalCapabilities: policy.additionalCapabilities,
     recordingFactory: policy.recordingFactory,
     diagnostics: policy.diagnostics ?? diagnostics,
@@ -386,6 +399,7 @@ final class PocketAppConfig {
           setEquals(workerHttpOrigins, other.workerHttpOrigins) &&
           setEquals(allowedPermissions, other.allowedPermissions) &&
           listEquals(pluginFactories, other.pluginFactories) &&
+          listEquals(defaultPluginFactories, other.defaultPluginFactories) &&
           setEquals(additionalCapabilities, other.additionalCapabilities) &&
           runtimeDepResolver == other.runtimeDepResolver &&
           hostBaseline == other.hostBaseline &&
@@ -427,6 +441,7 @@ final class PocketAppConfig {
     ),
     Object.hashAllUnordered(allowedPermissions),
     Object.hashAll(pluginFactories),
+    Object.hashAll(defaultPluginFactories),
     Object.hashAllUnordered(additionalCapabilities),
     runtimeDepResolver,
     hostBaseline,

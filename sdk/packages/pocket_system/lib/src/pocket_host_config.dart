@@ -284,6 +284,7 @@ final class PocketHostConfig {
             showFps: system.showFps,
             allowedPermissions: system.allowedPermissions,
             pluginFactories: system.pluginFactories,
+            defaultPluginFactories: system.defaultPluginFactories,
             additionalCapabilities: system.additionalCapabilities,
             recordingFactory: system.recordingFactory,
             compositorSurfaces: configuredSurfaces,

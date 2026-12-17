@@ -630,30 +630,32 @@ extension _PocketSystemHostLaunch on _PocketSystemHostState {
         : (widget.diagnostics ?? _diagnostics)?.attach(recordedConfig) ??
               recordedConfig;
     final openPlatformConfig = widget.openPlatform;
-    final childConfig = _attachRuntimeDepsConfig(
-      capturedConfig.withPlugins(<PocketPluginFactory>[
-        ...capturedConfig.pluginFactories,
-        if (openPlatformConfig != null)
-          (_) => openPlatformConfig.createChildPlugin(
-            sessionStore: _openPlatformSessions,
-            isAppAllowed: (targetAppId) => _isOpenPlatformAppAllowed(
-              instance,
-              ownerGeneration,
-              appId,
-              targetAppId,
-              openPlatformConfig.capability,
+    final childConfig = _attachDefaultAudioConfig(
+      _attachRuntimeDepsConfig(
+        capturedConfig.withPlugins(<PocketPluginFactory>[
+          ...capturedConfig.pluginFactories,
+          if (openPlatformConfig != null)
+            (_) => openPlatformConfig.createChildPlugin(
+              sessionStore: _openPlatformSessions,
+              isAppAllowed: (targetAppId) => _isOpenPlatformAppAllowed(
+                instance,
+                ownerGeneration,
+                appId,
+                targetAppId,
+                openPlatformConfig.capability,
+              ),
             ),
+          (_) => _PlatformProxyPlugin(this, instance, ownerGeneration),
+          (captureController) => _PlatformImagesPlugin(
+            this,
+            instance,
+            ownerGeneration,
+            instance.session.generation,
+            captureController,
           ),
-        (_) => _PlatformProxyPlugin(this, instance, ownerGeneration),
-        (captureController) => _PlatformImagesPlugin(
-          this,
-          instance,
-          ownerGeneration,
-          instance.session.generation,
-          captureController,
-        ),
-      ]),
-      isSystemUI: false,
+        ]),
+        isSystemUI: false,
+      ),
     );
     instance.config = childConfig;
     instance.session = PocketSession(config: childConfig)

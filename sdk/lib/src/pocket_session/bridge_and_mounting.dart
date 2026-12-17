@@ -28,6 +28,35 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     final providers = <PocketPlugin>[
       for (final factory in config.pluginFactories) factory(controller),
     ];
+    final registeredIds = <String>{
+      for (final provider in providers) provider.descriptor.id,
+    };
+    final registeredCapabilities = <String>{
+      for (final provider in providers) ...provider.descriptor.capabilities.keys,
+    };
+    for (final factory in config.defaultPluginFactories) {
+      final candidate = factory(controller);
+      final pluginDescriptor = candidate.descriptor;
+      final capNames = pluginDescriptor.capabilities.keys;
+      final conflicts =
+          registeredIds.contains(pluginDescriptor.id) ||
+          capNames.any(registeredCapabilities.contains);
+      final permittedByCeiling =
+          capNames.isEmpty || capNames.any(_permitsSessionCapability);
+      if (conflicts || !permittedByCeiling) {
+        await candidate.dispose();
+        if (_disposed) {
+          for (final provider in providers) {
+            await provider.dispose();
+          }
+          return;
+        }
+        continue;
+      }
+      providers.add(candidate);
+      registeredIds.add(pluginDescriptor.id);
+      registeredCapabilities.addAll(capNames);
+    }
     final registry = PocketHostRegistry();
     final includesAppPrivateImages = providers.any(
       (provider) =>

@@ -33,6 +33,7 @@ final class PocketSystemHostApplication extends StatefulWidget {
     this.backgroundColor = const Color(0xFF000000),
     this.viewportReferenceWidth,
     this.nativeEdgeExitEnabled = true,
+    this.enableDefaultAudio = true,
   }) : _bundledCatalogAssetSource = null;
 
   /// Builds the standard shell configuration from one embedded app catalog.
@@ -76,6 +77,7 @@ final class PocketSystemHostApplication extends StatefulWidget {
     Color backgroundColor = const Color(0xFF000000),
     double? viewportReferenceWidth,
     bool nativeEdgeExitEnabled = true,
+    bool enableDefaultAudio = true,
   }) {
     final source = _BundledCatalogAssetSource(
       catalogAsset: catalogAsset,
@@ -141,6 +143,7 @@ final class PocketSystemHostApplication extends StatefulWidget {
       backgroundColor: backgroundColor,
       viewportReferenceWidth: viewportReferenceWidth,
       nativeEdgeExitEnabled: nativeEdgeExitEnabled,
+      enableDefaultAudio: enableDefaultAudio,
     );
   }
 
@@ -176,6 +179,7 @@ final class PocketSystemHostApplication extends StatefulWidget {
     Color backgroundColor = const Color(0xFF000000),
     double? viewportReferenceWidth,
     bool nativeEdgeExitEnabled = true,
+    bool enableDefaultAudio = true,
   }) : loadHostConfig = loadHostConfig,
        hostConfigUrl = hostConfigUrl,
        loadBundledApplications = source.load,
@@ -206,6 +210,7 @@ final class PocketSystemHostApplication extends StatefulWidget {
        backgroundColor = backgroundColor,
        viewportReferenceWidth = viewportReferenceWidth,
        nativeEdgeExitEnabled = nativeEdgeExitEnabled,
+       enableDefaultAudio = enableDefaultAudio,
        _bundledCatalogAssetSource = source,
        super(key: key);
 
@@ -257,6 +262,11 @@ final class PocketSystemHostApplication extends StatefulWidget {
   /// Whether an unhandled native edge swipe may leave the Pocket container.
   /// Guest-managed page gestures remain enabled when this is false.
   final bool nativeEdgeExitEnabled;
+
+  /// Whether to attach [PocketAudioPlugin.forPocketViewController] as a
+  /// fallback audio provider when neither caller policies nor
+  /// `capabilityCeiling` overrides or excludes audio.
+  final bool enableDefaultAudio;
 
   final _BundledCatalogAssetSource? _bundledCatalogAssetSource;
 
@@ -551,6 +561,7 @@ final class _PocketSystemHostApplicationState
                     backgroundColor: widget.backgroundColor,
                     viewportReferenceWidth: widget.viewportReferenceWidth,
                     nativeEdgeExitEnabled: widget.nativeEdgeExitEnabled,
+                    enableDefaultAudio: widget.enableDefaultAudio,
                     nativeExitRoute: nativeExitRoute,
                   )
                 : PocketSystemHost.fromHostConfig(
@@ -573,6 +584,7 @@ final class _PocketSystemHostApplicationState
                     backgroundColor: widget.backgroundColor,
                     viewportReferenceWidth: widget.viewportReferenceWidth,
                     nativeEdgeExitEnabled: widget.nativeEdgeExitEnabled,
+                    enableDefaultAudio: widget.enableDefaultAudio,
                     nativeExitRoute: nativeExitRoute,
                     approveSystemUI:
                         widget.approveSystemUI ??

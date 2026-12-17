@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemNavigator, rootBundle;
 import 'package:path_provider/path_provider.dart';
+import 'package:pocket_audio/pocket_audio.dart' show PocketAudioPlugin;
 import 'package:pocket_updates/pocket_updates.dart';
 import 'package:pocket_flutter/pocket_flutter.dart'
     show
@@ -80,6 +81,7 @@ final class PocketSystemHost extends StatefulWidget {
     this.viewportReferenceWidth,
     this.nativeEdgeExitEnabled = true,
     this.nativeExitRoute,
+    this.enableDefaultAudio = true,
     this.runtimeDepResolver,
     this.hostBaseline,
     this.runtimeDepVersionOverrides,
@@ -125,6 +127,7 @@ final class PocketSystemHost extends StatefulWidget {
     double? viewportReferenceWidth,
     bool nativeEdgeExitEnabled = true,
     TransitionRoute<dynamic>? nativeExitRoute,
+    bool enableDefaultAudio = true,
     PocketRuntimeDepResolver? runtimeDepResolver,
     PocketHostBaselineIdentity? hostBaseline,
     Map<String, String>? runtimeDepVersionOverrides,
@@ -201,6 +204,7 @@ final class PocketSystemHost extends StatefulWidget {
       viewportReferenceWidth: viewportReferenceWidth,
       nativeEdgeExitEnabled: nativeEdgeExitEnabled,
       nativeExitRoute: nativeExitRoute,
+      enableDefaultAudio: enableDefaultAudio,
       runtimeDepResolver: runtimeDepResolver,
       hostBaseline: hostBaseline,
       runtimeDepVersionOverrides: runtimeDepVersionOverrides,
@@ -316,6 +320,11 @@ final class PocketSystemHost extends StatefulWidget {
   /// Optional enclosing route to preview when this host is below a nested
   /// Navigator. Usually supplied automatically by PocketSystemHostApplication.
   final TransitionRoute<dynamic>? nativeExitRoute;
+
+  /// Whether to attach [PocketAudioPlugin.forPocketViewController] as a
+  /// fallback audio provider when neither caller [pluginFactories] nor
+  /// [capabilityCeiling] overrides or excludes audio.
+  final bool enableDefaultAudio;
 
   @override
   State<PocketSystemHost> createState() => _PocketSystemHostState();
@@ -639,26 +648,28 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
         ? (_diagnostics?.attach(recordedRootConfig, controls: true) ??
               recordedRootConfig)
         : recordedRootConfig;
-    final systemConfig = _attachRuntimeDepsConfig(
-      _ensureSystemCaps(
-        rootConfig,
-        openPlatformCapability: openPlatformConfig?.capability,
-      ).withPlugins(<PocketPluginFactory>[
-        ...rootConfig.pluginFactories,
-        if (openPlatformConfig != null)
-          (_) => openPlatformConfig.createSystemUIPlugin(),
-        (_) => _SystemRuntimePlugin(
-          this,
-          widget.systemUI.appId,
-          _systemUIInstance.session.generation,
-        ),
-        (_) => _PlatformProxyPlugin(
-          this,
-          _systemUIInstance,
-          _systemUIInstance.session.generation,
-        ),
-      ]),
-      isSystemUI: true,
+    final systemConfig = _attachDefaultAudioConfig(
+      _attachRuntimeDepsConfig(
+        _ensureSystemCaps(
+          rootConfig,
+          openPlatformCapability: openPlatformConfig?.capability,
+        ).withPlugins(<PocketPluginFactory>[
+          ...rootConfig.pluginFactories,
+          if (openPlatformConfig != null)
+            (_) => openPlatformConfig.createSystemUIPlugin(),
+          (_) => _SystemRuntimePlugin(
+            this,
+            widget.systemUI.appId,
+            _systemUIInstance.session.generation,
+          ),
+          (_) => _PlatformProxyPlugin(
+            this,
+            _systemUIInstance,
+            _systemUIInstance.session.generation,
+          ),
+        ]),
+        isSystemUI: true,
+      ),
     );
     _systemUIInstance = _RuntimeInstance(
       instanceId: _systemInstanceId,
@@ -752,6 +763,11 @@ final class _PocketSystemHostState extends State<PocketSystemHost>
     if (oldWidget.openPlatform != widget.openPlatform) {
       throw StateError(
         'Remount PocketSystemHost to change its Open Platform configuration',
+      );
+    }
+    if (oldWidget.enableDefaultAudio != widget.enableDefaultAudio) {
+      throw StateError(
+        'Remount PocketSystemHost to change its default audio configuration',
       );
     }
     if (!identical(oldWidget.controller, widget.controller)) {
