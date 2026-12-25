@@ -1,5 +1,6 @@
 package dev.pocketjs.pocket_bluetooth
 
+import dev.pocketjs.pocket_bluetooth.PocketBluetoothPlugin.PendingBleDisconnect
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -587,22 +588,22 @@ internal fun PocketBluetoothPlugin.finishConnection(
     return true
 }
 
-private data class BleIdentity(
+internal data class BleIdentity(
     val sessionId: String,
     val deviceId: String,
     val serviceUuid: String,
     val characteristicUuid: String,
 )
 
-private data class PendingConnectionSnapshot(val ownerSessionId: String?)
+internal data class PendingConnectionSnapshot(val ownerSessionId: String?)
 
-private data class PendingConnectCancellation(
+internal data class PendingConnectCancellation(
     val callback: MethodChannel.Result,
     val gatt: BluetoothGatt?,
     val timeout: Runnable?,
 )
 
-private data class DisconnectSnapshot(
+internal data class DisconnectSnapshot(
     val connection: PocketGattConnection?,
     val ownerMismatch: Boolean,
     val pendingConnectCancellation: PendingConnectCancellation?,

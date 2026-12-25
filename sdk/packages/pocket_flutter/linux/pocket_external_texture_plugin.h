@@ -1,0 +1,6 @@
+#ifndef POCKET_FLUTTER_LINUX_EXTERNAL_TEXTURE_PLUGIN_H_
+#define POCKET_FLUTTER_LINUX_EXTERNAL_TEXTURE_PLUGIN_H_
+
+#include "include/pocket_flutter/pocket_external_texture_plugin.h"
+
+#endif  // POCKET_FLUTTER_LINUX_EXTERNAL_TEXTURE_PLUGIN_H_

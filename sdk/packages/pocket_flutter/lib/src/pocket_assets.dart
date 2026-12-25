@@ -15,14 +15,19 @@ final class PocketPakImage {
     required this.height,
     required this.rgba,
     this.linear = true,
+    this.opaque = false,
   });
 
   final int width;
   final int height;
   final Uint8List rgba;
   final bool linear;
+  final bool opaque;
 
   Future<ui.Image> decode() async {
+    if (opaque) {
+      return _decodePremultipliedRgba(width, height, rgba);
+    }
     // Flutter's rgba8888 descriptor is premultiplied-alpha. PocketJS PAK
     // pixels are straight RGBA because the native texture path samples them
     // directly; feeding those bytes to Skia leaves transparent white RGB in
@@ -167,6 +172,10 @@ Future<ui.Image> _decodePremultipliedRgba(
 final class PocketPakImages {
   const PocketPakImages._();
 
+  /// IMG header flag bit indicating all pixels are fully opaque (`alpha == 255`),
+  /// matching `POCKET_RASTER_FLAG_OPAQUE = 4` on the JS side.
+  static const int imgFlagOpaque = 4;
+
   /// Decodes a frame resource without retaining an intermediate straight-RGBA
   /// image. The new conversion buffer is exclusively owned here, so it can be
   /// premultiplied in place. The resource's pixels and palette stay unchanged.
@@ -194,7 +203,17 @@ final class PocketPakImages {
       default:
         return null;
     }
-    if (!kIsWeb && expected >= _isolateDecodePixelThreshold) {
+    if (psm == 3 && resource.opaque) {
+      // Opaque straight RGBA8888 is already identical to premultiplied RGBA.
+      // Skip full-buffer premultiplication, redundant Uint8List copy, and
+      // Isolate.run round-trip (including 128x256 dynamic raster frames).
+      final expectedBytes = expected * 4;
+      final rgba = source.length == expectedBytes
+          ? source
+          : Uint8List.sublistView(source, 0, expectedBytes);
+      return _decodePremultipliedRgba(width, height, rgba);
+    }
+    if (!kIsWeb && expected > _isolateDecodePixelThreshold) {
       final sourceData = TransferableTypedData.fromList(<Uint8List>[source]);
       final paletteData = psm == 5
           ? TransferableTypedData.fromList(<Uint8List>[palette!])
@@ -248,6 +267,7 @@ final class PocketPakImages {
       height: resource.height,
       rgba: rgba,
       linear: resource.linear,
+      opaque: resource.opaque,
     );
   }
 
@@ -343,6 +363,7 @@ final class PocketPakImages {
       height: height,
       rgba: rgba,
       linear: (flags & 2) != 0,
+      opaque: (flags & imgFlagOpaque) != 0,
     );
   }
 

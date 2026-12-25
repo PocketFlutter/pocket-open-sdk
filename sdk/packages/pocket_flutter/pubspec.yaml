@@ -27,13 +27,16 @@ flutter:
   plugin:
     platforms:
       android:
+        package: dev.pocket.pocket_flutter
+        pluginClass: PocketExternalTexturePlugin
         ffiPlugin: true
       ios:
         pluginClass: PocketFlutterPlugin
         ffiPlugin: true
       linux:
-        ffiPlugin: true
+        pluginClass: PocketExternalTexturePlugin
       macos:
+        pluginClass: PocketFlutterPlugin
         ffiPlugin: true
       windows:
-        ffiPlugin: true
+        pluginClass: PocketExternalTexturePlugin

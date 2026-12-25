@@ -1,5 +1,8 @@
 package dev.pocketjs.pocket_bluetooth
 
+import dev.pocketjs.pocket_bluetooth.PocketBluetoothPlugin.NotificationKey
+import dev.pocketjs.pocket_bluetooth.PocketBluetoothPlugin.NotificationStream
+import dev.pocketjs.pocket_bluetooth.PocketBluetoothPlugin.NotificationState
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager

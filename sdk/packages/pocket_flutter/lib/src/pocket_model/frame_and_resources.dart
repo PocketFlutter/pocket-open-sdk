@@ -42,6 +42,7 @@ class PocketImageResource {
     required this.height,
     required this.psm,
     required this.linear,
+    this.opaque = false,
     required this.pixels,
     this.palette,
   });
@@ -56,6 +57,7 @@ class PocketImageResource {
       height: _integer(json['height'] ?? json['h']),
       psm: _integer(json['psm']),
       linear: json['linear'] == true,
+      opaque: json['opaque'] == true,
       pixels: pixels!,
       palette: palette,
     );
@@ -70,6 +72,11 @@ class PocketImageResource {
   final int height;
   final int psm;
   final bool linear;
+
+  /// Hint that all pixels have alpha == 255 (`IMG_FLAG_OPAQUE = 4`), allowing
+  /// Flutter to skip full-buffer premultiplication and redundant RGBA copies
+  /// when `psm == 3`.
+  final bool opaque;
   final Uint8List pixels;
   final Uint8List? palette;
 }
@@ -265,7 +272,9 @@ class PocketFrame {
         final resourceWidth = reader.u32();
         final resourceHeight = reader.u32();
         final psm = reader.u32();
-        final linear = reader.u8() != 0;
+        final rawFlags = reader.u8();
+        final linear = (rawFlags & 1) != 0;
+        final opaque = (rawFlags & 4) != 0;
         final pixels = reader.bytes('resource pixels');
         final palette = reader.u8() == 0
             ? null
@@ -278,6 +287,7 @@ class PocketFrame {
             height: resourceHeight,
             psm: psm,
             linear: linear,
+            opaque: opaque,
             pixels: pixels,
             palette: palette,
           ),

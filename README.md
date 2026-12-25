@@ -1,4 +1,4 @@
-# Pocket Flutter Host Open SDK (0.1.50)
+# Pocket Flutter Host Open SDK (0.1.51)
 
 Precompiled Flutter host SDK packages and native rendering runtimes for embedding PocketJS guests.
 
@@ -7,6 +7,7 @@ Precompiled Flutter host SDK packages and native rendering runtimes for embeddin
 - **Android**: `arm64-v8a` (`libpocket_flutter.so`)
 - **iOS**: 15.0+ `arm64` device & `arm64` simulator (`PocketFlutter.xcframework`)
 - **macOS**: 12.0+ `arm64` (`libpocket_flutter.a`)
+- **HarmonyOS NEXT / OpenHarmony**: API 12+ `arm64-v8a` (`libpocket_flutter.so`, opt-in via `pocket_ohos` and optional `pocket_ohos_native_bridge`)
 - **Windows**: x64 (`pocket_flutter.dll`)
 - **Linux**: x86_64 (`libpocket_flutter.so`)
 
@@ -14,7 +15,7 @@ Runtime Bytecode ABI: `quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a
 
 ## Integration (`pubspec.yaml`)
 
-### Option A: Git dependency (`sdk-v0.1.50`)
+### Option A: Git dependency (`sdk-v0.1.51`)
 
 ```yaml
 dependencies:
@@ -22,7 +23,7 @@ dependencies:
     git:
       url: https://github.com/PocketFlutter/pocket-open-sdk.git
       path: sdk
-      ref: sdk-v0.1.50
+      ref: sdk-v0.1.51
 ```
 
 ### Option B: Extracted release archive (`path:`)

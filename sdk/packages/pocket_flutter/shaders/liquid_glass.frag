@@ -107,7 +107,12 @@ vec3 sampleSpectrum7(vec2 uvCenter, vec2 deltaR, vec2 deltaB) {
 // Reference optics (bilalgursen/liquid-glass engine.ts FRAGMENT, MIT License,
 // Copyright (c) Bilal Gursen): the bevel height field, the dim() light curve.
 float refHeight(float distFromEdge, float bevel) {
-  float t = pow(clamp(distFromEdge / max(bevel, 0.5), 0.0, 1.0), 0.71428571);
+  float b = max(bevel, 0.5);
+  // Past the bevel the field is flat: clamp() pins the ratio to 1, so the
+  // curve below gives exactly 1.0. The small margin keeps a GPU's inexact
+  // division from landing on the other side of the cut.
+  if (distFromEdge > b * 1.0001) return 1.0;
+  float t = pow(clamp(distFromEdge / b, 0.0, 1.0), 0.71428571);
   float u = 1.0 - t;
   return sqrt(max(1.0 - u * u, 0.0));
 }
@@ -359,11 +364,17 @@ void main() {
 
   // Surface normal from the bevel height field (reference: 42 x the slope
   // per design unit), and the height itself for the magnified middle.
-  float refH = refHeight(distFromEdge, refBevel);
-  vec2 refHeightGrad = vec2(
-    refHeight(max(0.0, -dRight), refBevel) - refHeight(max(0.0, -dLeft), refBevel),
-    refHeight(max(0.0, -dDown), refBevel) - refHeight(max(0.0, -dUp), refBevel)
-  ) * 0.5;
+  // Only opt-in materials read the height field (normal, magnify, caustic);
+  // the legacy path skips its five evaluations.
+  float refH = 1.0;
+  vec2 refHeightGrad = vec2(0.0);
+  if (optInMaterial) {
+    refH = refHeight(distFromEdge, refBevel);
+    refHeightGrad = vec2(
+      refHeight(max(0.0, -dRight), refBevel) - refHeight(max(0.0, -dLeft), refBevel),
+      refHeight(max(0.0, -dDown), refBevel) - refHeight(max(0.0, -dUp), refBevel)
+    ) * 0.5;
+  }
   vec3 normal = optInMaterial
       ? normalize(vec3(-refHeightGrad * refUnit * 42.0, 1.0))
       : normalize(vec3(grad2D * min(xySlope, 2.2), 1.0));

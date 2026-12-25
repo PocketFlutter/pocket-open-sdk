@@ -1,12 +1,12 @@
 import Foundation
 
-// Force-retains the 52 production C ABI entry points from `libpocket_flutter.a`
+// Force-retains the 68 production C ABI entry points from `libpocket_flutter.a`
 // so `ld -dead_strip` in Release / TestFlight / App Store archives preserves
 // every symbol resolved dynamically by `dart:ffi` (`DynamicLibrary.process()`)
 // without retaining internal `pocket_worker_*` or legacy JSON test helpers.
 //
 // In addition, `PocketNativeAbiBridge` exposes a synchronous Objective-C
-// lookup table of those 52 link-time addresses so Dart FFI remains immune even
+// lookup table of those 68 link-time addresses so Dart FFI remains immune even
 // when a host Runner Release archive uses `STRIP_STYLE = all`.
 
 @_silgen_name("pocket_binding_generation") private func _sym_pocket_binding_generation()
@@ -35,6 +35,7 @@ import Foundation
 @_silgen_name("pocket_eval") private func _sym_pocket_eval()
 @_silgen_name("pocket_frame_binary") private func _sym_pocket_frame_binary()
 @_silgen_name("pocket_frame_delta_binary_v2") private func _sym_pocket_frame_delta_binary_v2()
+@_silgen_name("pocket_frame_ring_summary_json") private func _sym_pocket_frame_ring_summary_json()
 @_silgen_name("pocket_is_perf_sampling_enabled") private func _sym_pocket_is_perf_sampling_enabled()
 @_silgen_name("pocket_last_error") private func _sym_pocket_last_error()
 @_silgen_name("pocket_last_frame_stage_timings_us") private func _sym_pocket_last_frame_stage_timings_us()
@@ -48,6 +49,7 @@ import Foundation
 @_silgen_name("pocket_offload_complete_binary") private func _sym_pocket_offload_complete_binary()
 @_silgen_name("pocket_offload_has_replies") private func _sym_pocket_offload_has_replies()
 @_silgen_name("pocket_offload_take_binary") private func _sym_pocket_offload_take_binary()
+@_silgen_name("pocket_record_host_decode_us") private func _sym_pocket_record_host_decode_us()
 @_silgen_name("pocket_record_live2d_update_ns") private func _sym_pocket_record_live2d_update_ns()
 @_silgen_name("pocket_register_worker_http_bridge") private func _sym_pocket_register_worker_http_bridge()
 @_silgen_name("pocket_resize_viewport") private func _sym_pocket_resize_viewport()
@@ -58,6 +60,20 @@ import Foundation
 @_silgen_name("pocket_set_perf_sampling_enabled") private func _sym_pocket_set_perf_sampling_enabled()
 @_silgen_name("pocket_set_scheduler_paused") private func _sym_pocket_set_scheduler_paused()
 @_silgen_name("pocket_stop_async") private func _sym_pocket_stop_async()
+@_silgen_name("pocket_threert_abi_version") private func _sym_pocket_threert_abi_version()
+@_silgen_name("pocket_threert_gpu_abi_version") private func _sym_pocket_threert_gpu_abi_version()
+@_silgen_name("pocket_threert_gpu_backend_info") private func _sym_pocket_threert_gpu_backend_info()
+@_silgen_name("pocket_threert_gpu_bind_surface_handle") private func _sym_pocket_threert_gpu_bind_surface_handle()
+@_silgen_name("pocket_threert_gpu_create_surface") private func _sym_pocket_threert_gpu_create_surface()
+@_silgen_name("pocket_threert_gpu_destroy_surface") private func _sym_pocket_threert_gpu_destroy_surface()
+@_silgen_name("pocket_threert_gpu_get_render_quality") private func _sym_pocket_threert_gpu_get_render_quality()
+@_silgen_name("pocket_threert_gpu_resize_surface") private func _sym_pocket_threert_gpu_resize_surface()
+@_silgen_name("pocket_threert_gpu_set_render_quality") private func _sym_pocket_threert_gpu_set_render_quality()
+@_silgen_name("pocket_threert_gpu_submit_frame") private func _sym_pocket_threert_gpu_submit_frame()
+@_silgen_name("pocket_threert_gpu_trim_memory") private func _sym_pocket_threert_gpu_trim_memory()
+@_silgen_name("pocket_threert_raster_clear") private func _sym_pocket_threert_raster_clear()
+@_silgen_name("pocket_threert_raster_meshes") private func _sym_pocket_threert_raster_meshes()
+@_silgen_name("pocket_threert_skin_lbs_4bone") private func _sym_pocket_threert_skin_lbs_4bone()
 @_silgen_name("pocket_trace_clock_begin_json") private func _sym_pocket_trace_clock_begin_json()
 @_silgen_name("pocket_trace_clock_end_json") private func _sym_pocket_trace_clock_end_json()
 @_silgen_name("pocket_trace_clock_mode") private func _sym_pocket_trace_clock_mode()
@@ -106,6 +122,7 @@ enum PocketNativeAbiRetainer {
       ("pocket_eval", unsafeBitCast(_sym_pocket_eval as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_frame_binary", unsafeBitCast(_sym_pocket_frame_binary as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_frame_delta_binary_v2", unsafeBitCast(_sym_pocket_frame_delta_binary_v2 as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_frame_ring_summary_json", unsafeBitCast(_sym_pocket_frame_ring_summary_json as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_is_perf_sampling_enabled", unsafeBitCast(_sym_pocket_is_perf_sampling_enabled as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_last_error", unsafeBitCast(_sym_pocket_last_error as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_last_frame_stage_timings_us", unsafeBitCast(_sym_pocket_last_frame_stage_timings_us as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
@@ -119,6 +136,7 @@ enum PocketNativeAbiRetainer {
       ("pocket_offload_complete_binary", unsafeBitCast(_sym_pocket_offload_complete_binary as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_offload_has_replies", unsafeBitCast(_sym_pocket_offload_has_replies as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_offload_take_binary", unsafeBitCast(_sym_pocket_offload_take_binary as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_record_host_decode_us", unsafeBitCast(_sym_pocket_record_host_decode_us as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_record_live2d_update_ns", unsafeBitCast(_sym_pocket_record_live2d_update_ns as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_register_worker_http_bridge", unsafeBitCast(_sym_pocket_register_worker_http_bridge as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_resize_viewport", unsafeBitCast(_sym_pocket_resize_viewport as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
@@ -129,6 +147,20 @@ enum PocketNativeAbiRetainer {
       ("pocket_set_perf_sampling_enabled", unsafeBitCast(_sym_pocket_set_perf_sampling_enabled as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_set_scheduler_paused", unsafeBitCast(_sym_pocket_set_scheduler_paused as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_stop_async", unsafeBitCast(_sym_pocket_stop_async as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_abi_version", unsafeBitCast(_sym_pocket_threert_abi_version as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_abi_version", unsafeBitCast(_sym_pocket_threert_gpu_abi_version as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_backend_info", unsafeBitCast(_sym_pocket_threert_gpu_backend_info as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_bind_surface_handle", unsafeBitCast(_sym_pocket_threert_gpu_bind_surface_handle as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_create_surface", unsafeBitCast(_sym_pocket_threert_gpu_create_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_destroy_surface", unsafeBitCast(_sym_pocket_threert_gpu_destroy_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_get_render_quality", unsafeBitCast(_sym_pocket_threert_gpu_get_render_quality as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_resize_surface", unsafeBitCast(_sym_pocket_threert_gpu_resize_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_set_render_quality", unsafeBitCast(_sym_pocket_threert_gpu_set_render_quality as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_submit_frame", unsafeBitCast(_sym_pocket_threert_gpu_submit_frame as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_trim_memory", unsafeBitCast(_sym_pocket_threert_gpu_trim_memory as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_raster_clear", unsafeBitCast(_sym_pocket_threert_raster_clear as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_raster_meshes", unsafeBitCast(_sym_pocket_threert_raster_meshes as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_skin_lbs_4bone", unsafeBitCast(_sym_pocket_threert_skin_lbs_4bone as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_trace_clock_begin_json", unsafeBitCast(_sym_pocket_trace_clock_begin_json as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_trace_clock_end_json", unsafeBitCast(_sym_pocket_trace_clock_end_json as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_trace_clock_mode", unsafeBitCast(_sym_pocket_trace_clock_mode as @convention(c) () -> Void, to: UnsafeRawPointer.self)),

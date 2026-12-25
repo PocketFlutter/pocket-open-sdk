@@ -1,0 +1,6 @@
+{
+  "name": "libpocket_archive_napi.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "Pocket archive OpenHarmony N-API type declarations."
+}
