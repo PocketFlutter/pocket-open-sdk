@@ -1,4 +1,4 @@
-# Pocket Flutter Host Open SDK (0.1.51)
+# Pocket Flutter Host Open SDK (0.1.52)
 
 Precompiled Flutter host SDK packages and native rendering runtimes for embedding PocketJS guests.
 
@@ -15,7 +15,7 @@ Runtime Bytecode ABI: `quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a
 
 ## Integration (`pubspec.yaml`)
 
-### Option A: Git dependency (`sdk-v0.1.51`)
+### Option A: Git dependency (`sdk-v0.1.52`)
 
 ```yaml
 dependencies:
@@ -23,7 +23,7 @@ dependencies:
     git:
       url: https://github.com/PocketFlutter/pocket-open-sdk.git
       path: sdk
-      ref: sdk-v0.1.51
+      ref: sdk-v0.1.52
 ```
 
 ### Option B: Extracted release archive (`path:`)
