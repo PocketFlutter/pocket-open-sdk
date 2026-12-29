@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.52",
+  "sdkVersion": "0.1.53",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -56,18 +56,18 @@
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 24620712,
-      "sha256": "30da0154e60a9eab73dd125699ff63f0f53ca8cdf63fdfa5a1930adcd54abdef"
+      "bytes": 24607376,
+      "sha256": "1b877d41fc764a6e064e5f7ed19e21e3ed91c770d29b31b5203868a968448af9"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 24617600,
-      "sha256": "c3b9aa35335849fc9af4566b805c2b1ab1e115953e397176a874dac4741e1c42"
+      "bytes": 24623888,
+      "sha256": "d392976beaf8364fba462e10fb62ebead34271f352099a86df24e60eaa3a2f05"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 24850104,
-      "sha256": "995d2a26f2a556e92532d7be1f501d37272381d9d923ad512e9d285fce7f32ae"
+      "bytes": 24856872,
+      "sha256": "213185a86d52616e43b25ca09f2f46c2b0fd8944936b1c2b812b14b0e46d80d6"
     },
     {
       "path": "sdk/packages/pocket_ohos/ohos/libs/arm64-v8a/libpocket_flutter.so",
@@ -77,7 +77,7 @@
     {
       "path": "sdk/packages/pocket_flutter/windows/bin/pocket_flutter.dll",
       "bytes": 7595008,
-      "sha256": "41c49d30cd4eb16b2009577f8d432d5d5edd802eca43a589014a87825ab688c2"
+      "sha256": "4255fcf061beb6ae60ec3b65632f52f331db90b19eeb86c63a120d560fdc512b"
     },
     {
       "path": "sdk/packages/pocket_flutter/linux/lib/libpocket_flutter.so",

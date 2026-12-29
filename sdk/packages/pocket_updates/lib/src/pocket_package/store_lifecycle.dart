@@ -85,6 +85,7 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
         final loaded = await _loadVersion(
           id,
           verifier: verifier,
+          source: 'stage',
           onPreparationProgress: onPreparationProgress,
         );
         if (loaded.manifest.payload.contentHash == signed.payload.contentHash) {
@@ -221,7 +222,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     int minimumBuild = 0,
     bool allowDowngrade = false,
   }) => _synchronized(() async {
-    final verified = await _revalidatePackage(package, verifier);
+    final verified = await _revalidatePackage(
+      package,
+      verifier,
+      source: 'activate',
+    );
     await verifier.withVerified(
       verified.manifest,
       () => _activateUnlocked(
@@ -241,15 +246,24 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     required PocketManifestVerifier verifier,
     required FutureOr<T> Function() use,
   }) => _synchronized(() async {
-    final verified = await _revalidatePackage(package, verifier);
+    final verified = await _revalidatePackage(
+      package,
+      verifier,
+      source: 'admission',
+    );
     return verifier.withVerified(verified.manifest, use);
   });
 
   Future<PocketPackage> _revalidatePackage(
     PocketPackage package,
-    PocketManifestVerifier verifier,
-  ) async {
-    final verified = await _loadVersion(package.versionId, verifier: verifier);
+    PocketManifestVerifier verifier, {
+    required String source,
+  }) async {
+    final verified = await _loadVersion(
+      package.versionId,
+      verifier: verifier,
+      source: source,
+    );
     if (verified.manifest.payload.contentHash !=
             package.manifest.payload.contentHash ||
         path.canonicalize(verified.directory.path) !=
@@ -314,7 +328,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
       minimumBuild: minimumBuild,
       allowDowngrade: allowDowngrade,
     );
-    final verified = await _revalidatePackage(package, verifier);
+    final verified = await _revalidatePackage(
+      package,
+      verifier,
+      source: 'healthy',
+    );
     await verifier.withVerified(verified.manifest, () async {
       await _activateUnlocked(
         verified,
@@ -423,7 +441,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
     if (fallbackId != null) {
       var admitted = false;
       try {
-        final candidate = await _loadVersion(fallbackId, verifier: verifier);
+        final candidate = await _loadVersion(
+          fallbackId,
+          verifier: verifier,
+          source: 'fallback',
+        );
         await verifier.withVerified(candidate.manifest, () async {
           admitted = true;
           if (lastGoodId == safeFailedId) {
@@ -504,7 +526,11 @@ extension _PocketPackageStoreLifecycle on PocketPackageStore {
         code: 'rollback-missing',
       );
     }
-    final target = await _loadVersion(targetId, verifier: verifier);
+    final target = await _loadVersion(
+      targetId,
+      verifier: verifier,
+      source: 'rollback',
+    );
     await verifier.withVerified(target.manifest, () async {
       final active = await _readPointerId('active');
       if (active != null && active != target.versionId) {

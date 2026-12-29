@@ -1,8 +1,108 @@
 part of '../pocket_package.dart';
 
+// Keep the same path checks on the calling isolate and on read-only workers.
+// A missing optional asset is not a corrupt file.
+Future<bool?> _checkStoredFile(File file, String root, int size) async {
+  final type = await FileSystemEntity.type(file.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return null;
+  if (type != FileSystemEntityType.file) return false;
+  final resolved = path.canonicalize(await file.resolveSymbolicLinks());
+  return path.isWithin(root, resolved) && await file.length() == size;
+}
+
+typedef _AssetChecks = ({
+  Map<String, bool?> results,
+  int filesRead,
+  int bytesRead,
+});
+
+// Do not capture the session, its verifier or any ports from the calling zone.
+Future<_AssetChecks> _checkAssetLane(
+  String root,
+  String assetsPath,
+  List<MapEntry<String, PocketManifestAsset>> items,
+) => Isolate.run(() async {
+  final results = <String, bool?>{};
+  var filesRead = 0;
+  var bytesRead = 0;
+  for (final item in items) {
+    final file = File(path.join(assetsPath, item.key));
+    final valid = await _checkStoredFile(file, root, item.value.size);
+    if (valid != true) {
+      results[item.key] = valid;
+      continue;
+    }
+    var bytes = 0;
+    final digest = await _fileHash(file, null, (n) => bytes = n);
+    filesRead++;
+    bytesRead += bytes;
+    results[item.key] = bytes == item.value.size && digest == item.value.sha256;
+  }
+  return (results: results, filesRead: filesRead, bytesRead: bytesRead);
+}, debugName: 'pocket.assetVerification');
+
+Future<Map<String, bool?>?> _checkLargeAssetSet(
+  String root,
+  String assetsPath,
+  Map<String, PocketManifestAsset> assets,
+  PackageVerificationRound? trace,
+) async {
+  // Overrides belong to the current zone. Never bypass a host filesystem.
+  if (IOOverrides.current != null || assets.length < 8) return null;
+  const threshold = 2 * 1024 * 1024;
+  if (assets.values.fold<int>(0, (n, asset) => n + asset.size) < threshold) {
+    return null;
+  }
+  final left = <MapEntry<String, PocketManifestAsset>>[];
+  final right = <MapEntry<String, PocketManifestAsset>>[];
+  var balance = 0;
+  for (final item in assets.entries) {
+    final weight = item.value.size + 1;
+    if (balance <= 0) {
+      left.add(item);
+      balance += weight;
+    } else {
+      right.add(item);
+      balance -= weight;
+    }
+  }
+  final clock = trace == null ? null : (Stopwatch()..start());
+  try {
+    final lanes = await Future.wait([
+      _checkAssetLane(root, assetsPath, left),
+      _checkAssetLane(root, assetsPath, right),
+    ]);
+    final results = <String, bool?>{};
+    for (final lane in lanes) {
+      results.addAll(lane.results);
+      if (trace != null) {
+        trace.filesRead += lane.filesRead;
+        trace.bytesRead += lane.bytesRead;
+      }
+    }
+    if (results.length != assets.length) {
+      throw const PocketPackageException('incomplete asset verification');
+    }
+    if (trace != null) trace.assetWorkerUs = clock!.elapsedMicroseconds;
+    return results;
+  } on IsolateSpawnException {
+    return null;
+  } on UnsupportedError {
+    return null;
+  }
+}
+
+/// Internal entry point for the default coordinator's startup selector.
+extension PocketPackageStoreStagedSelection on PocketPackageStore {
+  Future<List<PocketVersionInfo>> listStagedVersionCandidates({
+    required PocketManifestVerifier verifier,
+  }) => _listVersionsImpl(verifier: verifier, includeMaterializedAssets: false);
+}
+
 extension _PocketPackageStoreVersions on PocketPackageStore {
   Future<List<PocketVersionInfo>> _listVersionsImpl({
     required PocketManifestVerifier verifier,
+    bool includeMaterializedAssets = true,
   }) async {
     await initialize();
     final active = await _readPointerId('active');
@@ -20,10 +120,12 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
         );
         await verifier.verify(signed);
         final materialized = <String>{};
-        for (final assetName in signed.payload.assets.keys) {
-          final loose = File(path.join(entity.path, 'loose-assets', assetName));
-          if (await PocketPackageStore._isRegularFile(loose)) {
-            materialized.add(assetName);
+        if (includeMaterializedAssets) {
+          for (final assetName in signed.payload.assets.keys) {
+            final loose = File(path.join(entity.path, 'loose-assets', assetName));
+            if (await PocketPackageStore._isRegularFile(loose)) {
+              materialized.add(assetName);
+            }
           }
         }
         final package = PocketPackage(
@@ -88,7 +190,11 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
         continue;
       }
       try {
-        final package = await _loadVersion(id, verifier: verifier);
+        final package = await _loadVersion(
+          id,
+          verifier: verifier,
+          source: 'eviction',
+        );
         if (_versionId(package.manifest.payload) != id) {
           throw const PocketPackageException(
             'staged package version ID does not match its signed manifest',
@@ -134,7 +240,11 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     final id = await _readPointerId(name);
     if (id == null) return null;
     try {
-      return await _loadVersion(id, verifier: verifier);
+      return await _loadVersion(
+        id,
+        verifier: verifier,
+        source: 'pointer:$name',
+      );
     } on Object {
       return null;
     }
@@ -156,10 +266,36 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
   Future<PocketPackage> _loadVersion(
     String id, {
     required PocketManifestVerifier verifier,
+    required String source,
     void Function(PocketPackagePreparationProgress progress)?
     onPreparationProgress,
   }) async {
+    final trace = PackageVerificationRound.begin(source);
+    try {
+      final package = await _loadVersionFiles(
+        id,
+        verifier: verifier,
+        onPreparationProgress: onPreparationProgress,
+        trace: trace,
+      );
+      if (trace != null) trace.success = true;
+      return package;
+    } finally {
+      trace?.finish();
+    }
+  }
+
+  Future<PocketPackage> _loadVersionFiles(
+    String id, {
+    required PocketManifestVerifier verifier,
+    required void Function(PocketPackagePreparationProgress progress)?
+    onPreparationProgress,
+    required PackageVerificationRound? trace,
+  }) async {
     final safeId = _requireSafeToken(id, 'versionId');
+    if (trace != null) {
+      trace.versionKey = crypto.sha256.convert(utf8.encode(safeId)).toString();
+    }
     final versionsType = await FileSystemEntity.type(
       _versions.path,
       followLinks: false,
@@ -204,39 +340,57 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
         code: 'cache-incomplete',
       );
     }
-    final signed = PocketSignedManifest.fromBytes(
-      await manifestFile.readAsBytes(),
-    );
+    trace?.paths.stop();
+    trace?.content.start();
+    final manifestBytes = await manifestFile.readAsBytes();
+    if (trace != null) {
+      trace.filesRead++;
+      trace.bytesRead += manifestBytes.length;
+    }
+    final signed = PocketSignedManifest.fromBytes(manifestBytes);
+    trace?.content.stop();
+    trace?.signature.start();
     await verifier.verify(signed);
+    if (trace != null) {
+      trace.signature.stop();
+      trace.versionId = _versionId(signed.payload);
+      trace.paths.start();
+    }
 
     final bootAssets = requiredBootAssetNames(signed.payload);
-    final existingAssetsToVerify = <MapEntry<String, PocketManifestAsset>>[];
-    for (final item in signed.payload.assets.entries) {
+    final allAssets = signed.payload.assets.entries;
+    for (final item in allAssets) {
       _validateAssetName(item.key);
-      final file = File(path.join(directory.path, 'loose-assets', item.key));
-      final entityType = await FileSystemEntity.type(
-        file.path,
-        followLinks: false,
-      );
-      if (entityType == FileSystemEntityType.notFound) {
-        if (bootAssets.contains(item.key)) {
-          throw PocketPackageException(
-            'staged asset ${item.key} failed integrity validation',
-            code: 'cache-assets',
-          );
-        }
-        continue;
-      }
-      existingAssetsToVerify.add(item);
     }
-    final totalBytes =
-        signed.payload.entry.size +
-        signed.payload.pak.size +
-        existingAssetsToVerify.fold<int>(
-          0,
-          (sum, item) => sum + item.value.size,
+    final looseAssetsPath = path.join(directory.path, 'loose-assets');
+    Iterable<MapEntry<String, PocketManifestAsset>> assetsToVerify = allAssets;
+    var totalBytes = signed.payload.entry.size + signed.payload.pak.size;
+    var totalFiles = 2;
+    if (onPreparationProgress != null) {
+      // Only the exact progress totals need to know which optional assets
+      // exist before verification. Their paths are checked again before use.
+      final existingAssets = <MapEntry<String, PocketManifestAsset>>[];
+      for (final item in allAssets) {
+        final entityType = await FileSystemEntity.type(
+          path.join(looseAssetsPath, item.key),
+          followLinks: false,
         );
-    final totalFiles = 2 + existingAssetsToVerify.length;
+        if (entityType == FileSystemEntityType.notFound) {
+          if (bootAssets.contains(item.key)) {
+            throw PocketPackageException(
+              'staged asset ${item.key} failed integrity validation',
+              code: 'cache-assets',
+            );
+          }
+          continue;
+        }
+        existingAssets.add(item);
+        totalBytes += item.value.size;
+        totalFiles++;
+      }
+      assetsToVerify = existingAssets;
+    }
+    trace?.paths.stop();
     var processedBytes = 0;
     var processedFiles = 0;
     void reportVerificationProgress() {
@@ -253,27 +407,40 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
       );
     }
 
-    Future<bool> matchesFile(
+    // A missing file is distinct from a present file that failed validation.
+    Future<bool?> matchesFile(
       File file,
       int expectedSize,
       String expectedSha256,
     ) async {
-      if (!await PocketPackageStore._isRegularFile(file)) {
-        return false;
-      }
-      final resolvedFile = path.canonicalize(
-        await file.resolveSymbolicLinks(),
-      );
-      if (!path.isWithin(canonicalDir, resolvedFile) ||
-          await file.length() != expectedSize) {
-        return false;
+      trace?.paths.start();
+      try {
+        final valid = await _checkStoredFile(file, canonicalDir, expectedSize);
+        if (valid != true) return valid;
+      } finally {
+        trace?.paths.stop();
       }
       var lastFileBytes = 0;
-      final actualSha256 = await _fileHash(file, null, (readBytes) {
-        processedBytes += readBytes - lastFileBytes;
-        lastFileBytes = readBytes;
-        reportVerificationProgress();
-      });
+      trace?.content.start();
+      final String actualSha256;
+      try {
+        actualSha256 = await _fileHash(
+          file,
+          null,
+          onPreparationProgress == null && trace == null
+              ? null
+              : (readBytes) {
+                  final delta = readBytes - lastFileBytes;
+                  processedBytes += delta;
+                  if (trace != null) trace.bytesRead += delta;
+                  lastFileBytes = readBytes;
+                  reportVerificationProgress();
+                },
+        );
+        if (trace != null) trace.filesRead++;
+      } finally {
+        trace?.content.stop();
+      }
       final matches = actualSha256 == expectedSha256;
       if (matches) processedFiles++;
       reportVerificationProgress();
@@ -281,33 +448,44 @@ extension _PocketPackageStoreVersions on PocketPackageStore {
     }
 
     reportVerificationProgress();
-    if (!await matchesFile(
+    if (await matchesFile(
           entry,
           signed.payload.entry.size,
           signed.payload.entry.sha256,
-        ) ||
-        !await matchesFile(
+        ) != true ||
+        await matchesFile(
           pak,
           signed.payload.pak.size,
           signed.payload.pak.sha256,
-        )) {
+        ) != true) {
       throw const PocketPackageException(
         'staged package failed integrity validation',
         code: 'cache-hash',
       );
     }
+    final checked = onPreparationProgress == null
+        ? await _checkLargeAssetSet(
+            canonicalDir, looseAssetsPath, signed.payload.assets, trace,
+          )
+        : null;
     final materialized = <String>{};
-    for (final item in existingAssetsToVerify) {
-      final file = File(path.join(directory.path, 'loose-assets', item.key));
-      final ok = await matchesFile(file, item.value.size, item.value.sha256);
-      if (ok) {
+    for (final item in assetsToVerify) {
+      final file = File(path.join(looseAssetsPath, item.key));
+      // A bad optional file may have been repaired while another lane ran.
+      // Recheck it before applying the existing cleanup policy on the caller.
+      final ok = checked == null ||
+              (checked[item.key] == false && !bootAssets.contains(item.key))
+          ? await matchesFile(file, item.value.size, item.value.sha256)
+          : checked[item.key];
+      if (ok == true) {
         materialized.add(item.key);
       } else if (bootAssets.contains(item.key)) {
         throw PocketPackageException(
           'staged asset ${item.key} failed integrity validation',
           code: 'cache-assets',
         );
-      } else {
+      } else if (ok != null || onPreparationProgress != null) {
+        if (trace != null) trace.invalidOptionalFiles++;
         try {
           await PocketPackageStore._deleteUnlinkedIfPresent(file);
         } on Object {}

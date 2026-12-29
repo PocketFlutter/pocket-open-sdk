@@ -13,6 +13,7 @@ import 'package:pocket_flutter/src/pocket_package.dart'
     show PocketPackageSource;
 
 import 'package:pocket_bridge/pocket_bridge.dart';
+import 'package:pocket_bridge/src/package_verification_diagnostics.dart';
 import 'pocket_trust.dart';
 
 part 'pocket_package/asset_groups_models.dart';

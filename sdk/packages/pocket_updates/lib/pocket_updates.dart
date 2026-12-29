@@ -31,7 +31,7 @@ export 'package:pocket_bridge/pocket_bridge.dart'
         extractPocketNativeArchive,
         resolvePocketEmbeddedBuild;
 export 'src/pocket_launch_permit.dart';
-export 'src/pocket_package.dart';
+export 'src/pocket_package.dart' hide PocketPackageStoreStagedSelection;
 export 'src/pocket_platform_catalog.dart';
 export 'src/pocket_runtime_deps.dart';
 export 'src/pocket_trust.dart';

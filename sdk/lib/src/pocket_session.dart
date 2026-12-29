@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocket_flutter/pocket_flutter.dart';
 import 'package:pocket_bridge/pocket_bridge.dart';
+import 'package:pocket_bridge/src/package_verification_diagnostics.dart';
+import 'package:pocket_bridge/src/pocket_staged_version_listing.dart';
 
 import 'pocket_config.dart';
 import 'pocket_distribution.dart';
@@ -376,11 +378,26 @@ final class PocketSession extends ChangeNotifier {
     PocketLaunchPolicy? launchPolicy,
   }) async {
     try {
-      await _initializeBody(
+      Future<void> open() => _initializeBody(
         prepareForOpen: prepareForOpen,
         cacheFirst: cacheFirst,
         launchPolicy: launchPolicy,
       );
+      final diagnostics = config.diagnostics;
+      final requestId = _activeOpenTrace?.requestId;
+      if (diagnostics == null || requestId == null) {
+        await open();
+      } else {
+        await tracePackageVerification(open, (data) {
+          diagnostics.recordSessionLog(
+            appId: appId,
+            generation: generation,
+            tag: 'session.packageVerification',
+            message: 'Cached package verification completed',
+            data: {'requestId': requestId, ...data},
+          );
+        });
+      }
     } on Object catch (error) {
       _recordInitFailure(error);
       rethrow;

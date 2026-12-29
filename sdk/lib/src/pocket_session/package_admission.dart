@@ -128,7 +128,10 @@ extension _PocketSessionPackageAdmission on PocketSession {
     PocketUpdateDriver updates, {
     PocketAdmittedPackage? mountedPackage,
   }) async {
-    final versions = await updates.listAdmittedVersions();
+    final versions = await (switch (updates) {
+      PocketStagedVersionListing source => source.listStagedVersionCandidates(),
+      _ => updates.listAdmittedVersions(),
+    });
     var floorBuild = updates.minimumBuild;
     final establishedIdsAtFloor = <String>{};
     for (final version in versions) {
@@ -740,7 +743,7 @@ extension _PocketSessionPackageAdmission on PocketSession {
       await _prepareBeforeGenerationMount(active, generation);
       await _withAdmittedPackage(active, publishInitial);
       if (scheduleCacheFirstPreparation) {
-        _scheduleCacheFirstPreparation();
+        withoutPackageVerificationTrace(_scheduleCacheFirstPreparation);
       }
     } catch (error, stackTrace) {
       _logCandidateFailure(

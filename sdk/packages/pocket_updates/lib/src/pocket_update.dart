@@ -12,6 +12,7 @@ import 'package:pocket_flutter/src/pocket_package.dart'
     show PocketPackageSource;
 
 import 'package:pocket_bridge/pocket_bridge.dart';
+import 'package:pocket_bridge/src/pocket_staged_version_listing.dart';
 import 'pocket_package.dart';
 import 'pocket_trust.dart';
 
@@ -24,7 +25,8 @@ part 'pocket_update/coordinator_asset_groups.dart';
 /// Pure Dart update coordinator. Flutter host wiring decides when a prepared
 /// renderer is healthy and calls [commitHealthy]; this package has no widget
 /// or business UI dependency.
-final class PocketUpdateCoordinator implements PocketUpdateDriver {
+final class PocketUpdateCoordinator
+    implements PocketUpdateDriver, PocketStagedVersionListing {
   PocketUpdateCoordinator({
     required this.manifestUri,
     required this.appId,
@@ -160,6 +162,10 @@ final class PocketUpdateCoordinator implements PocketUpdateDriver {
 
   @override
   Future<List<PocketAdmittedVersion>> listAdmittedVersions() => listVersions();
+
+  @override
+  Future<List<PocketAdmittedVersion>> listStagedVersionCandidates() =>
+      _store.listStagedVersionCandidates(verifier: verifier);
 
   @override
   Future<T> withVerifiedAdmitted<T>(
