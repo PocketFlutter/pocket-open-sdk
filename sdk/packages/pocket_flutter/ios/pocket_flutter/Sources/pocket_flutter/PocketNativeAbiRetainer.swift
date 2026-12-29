@@ -62,14 +62,8 @@ import Foundation
 @_silgen_name("pocket_stop_async") private func _sym_pocket_stop_async()
 @_silgen_name("pocket_threert_abi_version") private func _sym_pocket_threert_abi_version()
 @_silgen_name("pocket_threert_gpu_abi_version") private func _sym_pocket_threert_gpu_abi_version()
-@_silgen_name("pocket_threert_gpu_backend_info") private func _sym_pocket_threert_gpu_backend_info()
-@_silgen_name("pocket_threert_gpu_bind_surface_handle") private func _sym_pocket_threert_gpu_bind_surface_handle()
-@_silgen_name("pocket_threert_gpu_create_surface") private func _sym_pocket_threert_gpu_create_surface()
-@_silgen_name("pocket_threert_gpu_destroy_surface") private func _sym_pocket_threert_gpu_destroy_surface()
 @_silgen_name("pocket_threert_gpu_get_render_quality") private func _sym_pocket_threert_gpu_get_render_quality()
-@_silgen_name("pocket_threert_gpu_resize_surface") private func _sym_pocket_threert_gpu_resize_surface()
 @_silgen_name("pocket_threert_gpu_set_render_quality") private func _sym_pocket_threert_gpu_set_render_quality()
-@_silgen_name("pocket_threert_gpu_submit_frame") private func _sym_pocket_threert_gpu_submit_frame()
 @_silgen_name("pocket_threert_gpu_trim_memory") private func _sym_pocket_threert_gpu_trim_memory()
 @_silgen_name("pocket_threert_raster_clear") private func _sym_pocket_threert_raster_clear()
 @_silgen_name("pocket_threert_raster_meshes") private func _sym_pocket_threert_raster_meshes()
@@ -149,14 +143,14 @@ enum PocketNativeAbiRetainer {
       ("pocket_stop_async", unsafeBitCast(_sym_pocket_stop_async as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_threert_abi_version", unsafeBitCast(_sym_pocket_threert_abi_version as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_threert_gpu_abi_version", unsafeBitCast(_sym_pocket_threert_gpu_abi_version as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_backend_info", unsafeBitCast(_sym_pocket_threert_gpu_backend_info as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_bind_surface_handle", unsafeBitCast(_sym_pocket_threert_gpu_bind_surface_handle as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_create_surface", unsafeBitCast(_sym_pocket_threert_gpu_create_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_destroy_surface", unsafeBitCast(_sym_pocket_threert_gpu_destroy_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_backend_info", unsafeBitCast(pocket_threert_gpu_backend_info as @convention(c) (UnsafeMutableRawPointer) -> Int32, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_bind_surface_handle", unsafeBitCast(pocket_threert_gpu_bind_surface_handle as @convention(c) (UInt64, UInt64) -> Int32, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_create_surface", unsafeBitCast(pocket_threert_gpu_create_surface as @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<UInt64>) -> Int32, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_destroy_surface", unsafeBitCast(pocket_threert_gpu_destroy_surface as @convention(c) (UInt64) -> Int32, to: UnsafeRawPointer.self)),
       ("pocket_threert_gpu_get_render_quality", unsafeBitCast(_sym_pocket_threert_gpu_get_render_quality as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_resize_surface", unsafeBitCast(_sym_pocket_threert_gpu_resize_surface as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_resize_surface", unsafeBitCast(pocket_threert_gpu_resize_surface as @convention(c) (UInt64, UInt32, UInt32) -> Int32, to: UnsafeRawPointer.self)),
       ("pocket_threert_gpu_set_render_quality", unsafeBitCast(_sym_pocket_threert_gpu_set_render_quality as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
-      ("pocket_threert_gpu_submit_frame", unsafeBitCast(_sym_pocket_threert_gpu_submit_frame as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
+      ("pocket_threert_gpu_submit_frame", unsafeBitCast(pocket_threert_gpu_submit_frame as @convention(c) (UInt64, UnsafePointer<UInt8>, Int, UnsafeMutablePointer<UInt8>?, Int, UnsafeMutableRawPointer?) -> Int32, to: UnsafeRawPointer.self)),
       ("pocket_threert_gpu_trim_memory", unsafeBitCast(_sym_pocket_threert_gpu_trim_memory as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_threert_raster_clear", unsafeBitCast(_sym_pocket_threert_raster_clear as @convention(c) () -> Void, to: UnsafeRawPointer.self)),
       ("pocket_threert_raster_meshes", unsafeBitCast(_sym_pocket_threert_raster_meshes as @convention(c) () -> Void, to: UnsafeRawPointer.self)),

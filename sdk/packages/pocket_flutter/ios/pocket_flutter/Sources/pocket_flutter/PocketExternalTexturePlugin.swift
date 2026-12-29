@@ -49,33 +49,34 @@ private struct PocketGpuSubmitResultC {
   var pixelsWritten: UInt64 = 0
 }
 
+// These declarations also supply the GPU addresses retained for Dart FFI.
 @_silgen_name("pocket_threert_gpu_backend_info")
-private func pocket_threert_gpu_backend_info(_ outInfo: UnsafeMutablePointer<PocketGpuBackendInfoC>) -> Int32
+func pocket_threert_gpu_backend_info(_ outInfo: UnsafeMutableRawPointer) -> Int32
 
 @_silgen_name("pocket_threert_gpu_create_surface")
-private func pocket_threert_gpu_create_surface(
-  _ desc: UnsafePointer<PocketGpuSurfaceDescC>,
+func pocket_threert_gpu_create_surface(
+  _ desc: UnsafeRawPointer,
   _ outSurfaceId: UnsafeMutablePointer<UInt64>
 ) -> Int32
 
 @_silgen_name("pocket_threert_gpu_resize_surface")
-private func pocket_threert_gpu_resize_surface(_ surfaceId: UInt64, _ width: UInt32, _ height: UInt32) -> Int32
+func pocket_threert_gpu_resize_surface(_ surfaceId: UInt64, _ width: UInt32, _ height: UInt32) -> Int32
 
 @_silgen_name("pocket_threert_gpu_bind_surface_handle")
-private func pocket_threert_gpu_bind_surface_handle(_ surfaceId: UInt64, _ nativeHandle: UInt64) -> Int32
+func pocket_threert_gpu_bind_surface_handle(_ surfaceId: UInt64, _ nativeHandle: UInt64) -> Int32
 
 @_silgen_name("pocket_threert_gpu_submit_frame")
-private func pocket_threert_gpu_submit_frame(
+func pocket_threert_gpu_submit_frame(
   _ surfaceId: UInt64,
   _ packetBytes: UnsafePointer<UInt8>,
   _ packetLen: Int,
   _ outRgbaFallback: UnsafeMutablePointer<UInt8>?,
   _ outRgbaLen: Int,
-  _ outResult: UnsafeMutablePointer<PocketGpuSubmitResultC>?
+  _ outResult: UnsafeMutableRawPointer?
 ) -> Int32
 
 @_silgen_name("pocket_threert_gpu_destroy_surface")
-private func pocket_threert_gpu_destroy_surface(_ surfaceId: UInt64) -> Int32
+func pocket_threert_gpu_destroy_surface(_ surfaceId: UInt64) -> Int32
 
 /// Thin zero-copy Metal `FlutterTexture` host shell for iOS & macOS.
 ///
