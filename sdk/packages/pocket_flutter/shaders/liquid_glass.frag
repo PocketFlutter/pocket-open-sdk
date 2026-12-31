@@ -387,12 +387,10 @@ void main() {
   float opticalThickness = (24.0 + edgeIntensity * 340.0 + rimIntensity * 130.0) *
       (1.0 + cornerBoost * 2.0) * pressBoost;
   float bendEdge = 1.0 - smoothstep(0.0, bezelWidth, distFromEdge);
-  // The reference scales its bend by how far the lens has opened,
-  // lerp(0.06, 1, progress). Opt-in surfaces carry that as ior: 1.5 (the
-  // default) is the full bend and 1.0 a flat pane, so a lens that ramps its
-  // ior as it lifts bends in gradually and a calm bar can ask for a soft rim.
+  // Opt-in surfaces carry the bend strength as IOR. The default of 1.5
+  // gives the full bend, and 1.0 leaves the backdrop rays undeflected.
   float refIorScale = uLiquidOptics.z > 0.05
-      ? clamp((uLiquidOptics.z - 1.0) / 0.5, 0.06, 1.0)
+      ? clamp((uLiquidOptics.z - 1.0) / 0.5, 0.0, 1.0)
       : 1.0;
   float refRefract = min(refHeightPx * mix(0.3667, 0.4163, refClear), 40.0) *
       (1.0 + cornerBoost * 0.65) * pressBoost * refIorScale;
@@ -651,31 +649,73 @@ void main() {
       glassColor += vec3(0.98, 0.99, 1.0) * (radialGlow * (materialVariant > 1.5 ? 0.13 : 0.10));
     }
 
-    // Rim light + fresnel. A studio light from the right with a softer fill
-    // from the left; a light direction from JS leans it that way (uLightMix).
     float lightMagSq = dot(uLiquidLight.xy, uLiquidLight.xy);
-    float lean = lightMagSq >= 0.01 ? 0.4 : 0.0;
-    vec2 lightDir = lightMagSq >= 0.01 ? normalize(uLiquidLight.xy) : vec2(1.0, 0.0);
-    float rimGain = (lightMagSq >= 0.01 && uLiquidLight.z >= 0.0)
-        ? clamp(uLiquidLight.z, 0.0, 1.0) / 0.65
-        : 1.0;
+    vec2 lightDir = lightMagSq >= 0.01
+        ? normalize(uLiquidLight.xy)
+        : normalize(vec2(-0.70710678, -0.70710678));
+    vec2 mirroredLightDir = -lightDir;
+    float dotPrimary = max(dot(refDir, lightDir), 0.0);
+    float dotOpposite = max(dot(refDir, mirroredLightDir), 0.0);
+
+    float specularFeatherPx = 1.0;
+    float specularOuterMask = 1.0 - smoothstep(0.0, specularFeatherPx, d);
+
+    // Soft inner bevel lip glow inside lit edges (0kzh/glisse optics.ts `glow`)
+    float glowReach = clamp(minHalf * 0.13, 2.5, 5.8);
+    if (distFromEdge < glowReach) {
+      float glowT = 1.0 - distFromEdge / glowReach;
+      float glowDir = max(dotPrimary, 0.55 * dotOpposite);
+      float innerLipGlow = glowT * glowT * glowDir * (materialVariant > 1.5 ? 0.052 : 0.068);
+      glassColor += vec3(0.98, 0.99, 1.0) * (innerLipGlow * specularOuterMask);
+    }
+
+    // Luminance-gated environment edge reflection + iOS 26.1 3x-measured bowed
+    // corner-widened rim (`RIM_WIDTH = 1.22`, `sqrt(max(1, facing))`, `1 - along^1.5`)
+    float baseRimWidthPx = materialVariant > 1.5 ? 1.22 : 1.30;
+    float cornerFacing = max(dotPrimary, dotOpposite) * 1.41421356;
+    float rimWidthPx = baseRimWidthPx * sqrt(max(1.0, cornerFacing));
+    float specularInnerMask = 1.0 - smoothstep(rimWidthPx, rimWidthPx + specularFeatherPx, distFromEdge);
+    float rimBandMask = specularOuterMask * specularInnerMask;
+    if (rimBandMask > 0.001) {
+      float reflectionOffset = materialVariant > 1.5 ? 16.0 : 18.0;
+      vec2 reflectedUv = clamp(uv + refDir * reflectionOffset / max(uSurfaceSize, vec2(1.0)), 0.002, 0.998);
+      vec3 reflectedColor = texture(uTexture, reflectedUv).rgb;
+      float refractedLuma = dot(refractedColor, vec3(0.2126, 0.7152, 0.0722));
+      float reflectedLuma = dot(reflectedColor, vec3(0.2126, 0.7152, 0.0722));
+      float reflectionPresence = smoothstep(0.20, 0.85, reflectedLuma);
+      float refractionAcceptance = 1.0 - smoothstep(0.35, 0.85, refractedLuma);
+      float reflectionBlend = reflectionPresence * refractionAcceptance;
+      vec3 edgeSpecularColor = mix(refractedColor, reflectedColor, reflectionBlend);
+
+      float along = clamp(distFromEdge / max(rimWidthPx, specularFeatherPx), 0.0, 1.0);
+      float bowedProfile = max(1.0 - along * sqrt(along), 0.0);
+      float primaryStrength = bowedProfile;
+      float oppositeStrength = bowedProfile * (materialVariant > 1.5 ? 0.65 : 0.75);
+      float specSharpMix = materialVariant > 1.5 ? 0.72 : 0.36;
+      float dp2 = dotPrimary * dotPrimary;
+      float do2 = dotOpposite * dotOpposite;
+      float sharpPrimary = dotPrimary > 1e-5 ? mix(dp2, dp2 * sqrt(dotPrimary), specSharpMix) : 0.0;
+      float sharpOpposite = dotOpposite > 1e-5 ? mix(do2, do2 * sqrt(dotOpposite), specSharpMix) : 0.0;
+      float sidePrimary = clamp(dotPrimary * 1.41421356, 0.0, 1.0);
+      float sideOpposite = clamp(dotOpposite * 1.41421356, 0.0, 1.0);
+      float primaryLobe = mix(sharpPrimary, sidePrimary * sidePrimary, 0.34);
+      float oppositeLobe = mix(sharpOpposite, sideOpposite * sideOpposite, 0.30);
+      float primarySpec = clamp(primaryLobe * primaryStrength, 0.0, 1.0);
+      float oppositeSpec = clamp(oppositeLobe * oppositeStrength, 0.0, 1.0);
+      float combinedRimSpec = clamp((primarySpec + oppositeSpec) * rimBandMask, 0.0, 1.0);
+      float whiteSpecOpacity = (lightMagSq >= 0.01 && uLiquidLight.z >= 0.0)
+          ? clamp(uLiquidLight.z, 0.0, 1.0)
+          : (materialVariant > 1.5 ? 0.50 : 0.56);
+      glassColor = mix(glassColor, edgeSpecularColor, combinedRimSpec);
+      glassColor += vec3(1.0) * (combinedRimSpec * whiteSpecOpacity);
+    }
+
+    // Keep the reference's narrow grazing highlight on the lit side.
     float fresnelBase = clamp(1.0 - normal.z, 0.0, 1.0);
     float fresnel2 = fresnelBase * fresnelBase;
     float fresnel = fresnel2 * fresnel2 * fresnel2;
-    float rimW = max(0.5, refUnit);
-    float rimLine = 1.0 - smoothstep(0.0, rimW * 1.6, abs(d + rimW * 1.8));
-    float fallY = refRel.y / (30.0 * refUnit);
-    float fall = exp(-fallY * fallY);
-    float studio = right * right * fall * 0.9 + down * down * 0.2 + left * left * 0.55;
-    float lightCos = dot(refDir, lightDir);
-    float facing = clamp(lightCos, 0.0, 1.0);
-    float away = clamp(-lightCos, 0.0, 1.0);
-    float aimed = facing * facing * 0.9 + away * away * 0.55;
-    float rimDir = mix(studio, aimed, lean);
-    float front = mix(right, facing, lean);
-    float back = mix(left, away, lean);
-    vec3 rimCol = mix(vec3(1.0), vec3(0.9), back * 0.85);
-    glassColor += rimCol * (rimLine * rimDir * 0.55 * rimGain + fresnel * front * 0.02);
+    float front = mix(right, dotPrimary, lightMagSq >= 0.01 ? 0.4 : 0.0);
+    glassColor += vec3(1.0) * (fresnel * front * 0.02);
 
     // Caustic: warm light gathering inside the bottom edge.
     glassColor += vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, 1.0 - refH) * down * 0.08;

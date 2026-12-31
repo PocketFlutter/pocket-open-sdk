@@ -204,7 +204,7 @@ final class PocketSession extends ChangeNotifier {
       controller.setAppActive(true);
       if (_firstFrameReady) {
         onReady(controller);
-      } else if (ready) {
+      } else if (ready && failure == null) {
         _watchStartup();
       }
       notifyListeners();
@@ -227,6 +227,10 @@ final class PocketSession extends ChangeNotifier {
   Object? failure;
   PocketUpdateProgress? _transferProgress;
   Future<void>? _promotion;
+  int? _healthyGeneration;
+  bool _runtimeInterrupted = false;
+  int? _runtimeRetryGeneration;
+  Future<void>? _runtimeRetry;
   int generation = 0;
   String stage = 'initializing';
   String? lastError;
@@ -594,30 +598,52 @@ final class PocketSession extends ChangeNotifier {
   }
 
   void onReady(PocketViewController _) {
-    _firstFrameReady = true;
-    _startupTimer?.cancel();
-    _activeOpenTrace?.markFirstFrame();
-    config.diagnostics?.recordSessionLog(
-      appId: appId,
-      generation: generation,
-      tag: 'session.first_frame',
-      message: 'First frame ready for generation $generation',
-      revision: active?.build ?? _embeddedBuild,
-      data: _traceLogData(_activeOpenTrace),
-    );
+    if (_disposed || !ready || failure != null) return;
+    _runtimeRetryGeneration = null;
+    if (!_firstFrameReady) {
+      _firstFrameReady = true;
+      _startupTimer?.cancel();
+      _activeOpenTrace?.markFirstFrame();
+      config.diagnostics?.recordSessionLog(
+        appId: appId,
+        generation: generation,
+        tag: 'session.first_frame',
+        message: 'First frame ready for generation $generation',
+        revision: active?.build ?? _embeddedBuild,
+        data: _traceLogData(_activeOpenTrace),
+      );
+      _recordStartupEvent('first-frame', active);
+    }
     final recordingStarted = _pendingRecordingStartedStatus;
     _pendingRecordingStartedStatus = null;
     if (recordingStarted != null && !_disposed) {
       _send('diagnostics.recording.started', recordingStarted());
     }
     if (!_disposed) notifyListeners();
-    if (!_foreground || _disposed) return;
+    if (!_foreground ||
+        !_foregroundRequested ||
+        _disposed ||
+        _recovering ||
+        _healthyGeneration == generation ||
+        _promotion != null ||
+        _healthTimer?.isActive == true) {
+      return;
+    }
     final mountedGeneration = generation;
+    final package = active;
     // A successful first frame and a short live-frame period precede promotion.
     _healthTimer = Timer(const Duration(seconds: 1), () async {
-      if (_disposed || !_foreground || generation != mountedGeneration) return;
+      if (_disposed ||
+          !_foreground ||
+          !_foregroundRequested ||
+          !ready ||
+          failure != null ||
+          _recovering ||
+          generation != mountedGeneration ||
+          !identical(active, package)) {
+        return;
+      }
       try {
-        final package = active;
         if (_downloadOnOpen && package == null) {
           throw StateError(
             'downloadOnOpen runtime cannot become healthy without a package',
@@ -630,9 +656,16 @@ final class PocketSession extends ChangeNotifier {
             : Future<void>.value();
         await _promotion;
         _promotion = null;
+        if (_disposed ||
+            _recovering ||
+            failure != null ||
+            generation != mountedGeneration ||
+            !identical(active, package)) {
+          return;
+        }
         _resetCacheOnHealth = false;
         _embeddedRollbackFallback = null;
-        if (_disposed || generation != mountedGeneration) return;
+        _healthyGeneration = mountedGeneration;
         stage = _updates == null ? 'not_configured' : 'ready';
         _busy = false;
         _activeOpenTrace?.markHealthy(

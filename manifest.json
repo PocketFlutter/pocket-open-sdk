@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pocket-flutter-open-sdk",
-  "sdkVersion": "0.1.54",
+  "sdkVersion": "0.1.55",
   "upstreamRevision": "00eed6a4ca3dd143373f5f9a0fef2132e36c6146",
   "bytecodeAbi": "quickjs-bytecode-v1:5ab2246bcbd64b9d66e396043be05c2f77e7a6ab78e3125c56f8a1f62019a021",
   "platforms": [
@@ -52,22 +52,22 @@
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/Info.plist",
       "bytes": 1141,
-      "sha256": "b72a0e59604b7a961ba62875692bbedbd15d7503f49e0cc140d6121ca4a01752"
+      "sha256": "a647c13fce833a014efa658d325622887ea3726f2c7a15c40333d0bc4e0036c8"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64/libpocket_flutter.a",
-      "bytes": 24607376,
-      "sha256": "5f2ba5084842e56fc94a8661737af0e96506f9351275c8dd41e4e6f7d3e0ac53"
+      "bytes": 24608504,
+      "sha256": "081ef663c97e04290b45efb4537a353490c49a3e334a0ee69c57ccda7ccee596"
     },
     {
       "path": "sdk/packages/pocket_flutter/ios/pocket_flutter/Frameworks/PocketFlutter.xcframework/ios-arm64-simulator/libpocket_flutter.a",
-      "bytes": 24623888,
-      "sha256": "3da90ee2eb5eccfd8963a71600914d26d0f867b72d33c00c80227b71b1ea5032"
+      "bytes": 24623512,
+      "sha256": "ed4303a478f37763d10781c68aded01986ecd0c17000e0b08230dc50dab05193"
     },
     {
       "path": "sdk/packages/pocket_flutter/macos/Frameworks/libpocket_flutter.a",
-      "bytes": 24856872,
-      "sha256": "b11bbe59ca169f38c7abc45902c7243f919307295894c1c24d238fe25d8535fa"
+      "bytes": 24856144,
+      "sha256": "94fc025a2fdd2dd3be1a011433297c9a1c34c47f8590ee6b6f99c1db9ab28248"
     },
     {
       "path": "sdk/packages/pocket_ohos/ohos/libs/arm64-v8a/libpocket_flutter.so",
@@ -77,7 +77,7 @@
     {
       "path": "sdk/packages/pocket_flutter/windows/bin/pocket_flutter.dll",
       "bytes": 7595008,
-      "sha256": "a60e9a9ad60ddfb9630fbab8b65dadd19b4b9af8e4201fa97513adec179e729c"
+      "sha256": "8be6b927250e8c55b68738a756aa4864812a50cc381475eebb110bc193387f60"
     },
     {
       "path": "sdk/packages/pocket_flutter/linux/lib/libpocket_flutter.so",

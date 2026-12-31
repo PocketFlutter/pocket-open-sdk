@@ -284,11 +284,12 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
 
   void _retry() {
     if (!mounted) return;
+    final retryExisting = startupError == null && session.ready;
     setState(() {
       startupError = null;
       _firstFrameGeneration = null;
     });
-    if (_ownsSession) {
+    if (_ownsSession && !retryExisting) {
       session.removeListener(_changed);
       session.dispose();
       _startSession();
@@ -418,9 +419,15 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SelectableText(
-              '$errorTitle：$error',
-              style: foreground == null ? null : TextStyle(color: foreground),
+            Flexible(
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  '$errorTitle：$error',
+                  style: foreground == null
+                      ? null
+                      : TextStyle(color: foreground),
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             Semantics(
@@ -546,7 +553,7 @@ final class PocketGuestSessionState extends State<PocketGuestSession> {
         if (epoch == session.generation) session.onPerformanceSample(sample);
       },
       onReady: (controller) {
-        if (epoch == session.generation) {
+        if (epoch == session.generation && session.failure == null) {
           session.onReady(controller);
           if (_firstFrameGeneration != epoch && mounted) {
             setState(() => _firstFrameGeneration = epoch);

@@ -562,7 +562,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
         stackTrace: stackTrace,
       );
       lastError = '$error';
-      if (_downloadOnOpen && (previous == null || !restorePreviousOnFailure)) {
+      if (!restorePreviousOnFailure || (_downloadOnOpen && previous == null)) {
         _failWithoutEmbedded(error);
         return;
       }
@@ -595,22 +595,136 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     }
   }
 
+  // These references are isolate-local and do not extend session lifetimes.
+  static final _startupReaders = <WeakReference<PocketSession>>[];
+  static final _startupSessionIds = Expando<int>();
+  static int _nextStartupSessionId = 0;
+
+  void _recordStartupEvent(
+    String phase,
+    PocketAdmittedPackage? package, {
+    String? outcome,
+  }) {
+    final diagnostics = config.diagnostics;
+    if (diagnostics == null) return;
+    try {
+      diagnostics.recordSessionLog(
+        appId: appId,
+        generation: generation,
+        tag: 'session.startupWatchdog',
+        message: phase,
+        revision: package?.build ?? _embeddedBuild,
+        data: {
+          'session': _startupSessionIds[this] ??= ++_nextStartupSessionId,
+          'versionRef': package?.versionId,
+          'timeoutMs': 15000,
+          if (outcome != null) 'outcome': outcome,
+        },
+      );
+    } catch (_) {
+      // A diagnostic sink must not interrupt the watchdog or package recovery.
+    }
+  }
+
+  bool _hasOtherPackageReader(PocketAdmittedPackage package) {
+    for (final ref in _startupReaders) {
+      final other = ref.target;
+      final mounted = other?.active;
+      if (other != null &&
+          !identical(other, this) &&
+          !other._disposed &&
+          other.ready &&
+          other.failure == null &&
+          other.appId == appId &&
+          mounted != null &&
+          mounted.versionId == package.versionId &&
+          mounted.source.entryPath == package.source.entryPath) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _watchStartup() {
     _startupTimer?.cancel();
-    if (!_foreground || _disposed) return;
+    final package = active;
+    if (package != null && !_disposed) {
+      _startupReaders.removeWhere((ref) {
+        final owner = ref.target;
+        return owner == null || owner._disposed || identical(owner, this);
+      });
+      _startupReaders.add(WeakReference<PocketSession>(this));
+    }
+    if (_disposed ||
+        !_foreground ||
+        !_foregroundRequested ||
+        !ready ||
+        _firstFrameReady ||
+        failure != null) {
+      return;
+    }
+
     final expectedGeneration = generation;
-    _startupTimer = Timer(const Duration(seconds: 15), () {
-      if (_disposed || generation != expectedGeneration) return;
-      unawaited(
-        onError(
-          StateError('Guest did not produce its first frame within 15 seconds'),
-        ),
+    late final Timer timer;
+    bool stillWaiting() =>
+        identical(_startupTimer, timer) &&
+        !_disposed &&
+        _foreground &&
+        _foregroundRequested &&
+        ready &&
+        !_firstFrameReady &&
+        !_recovering &&
+        failure == null &&
+        generation == expectedGeneration &&
+        identical(active, package);
+
+    timer = Timer(const Duration(seconds: 15), () async {
+      if (!stillWaiting()) return;
+      _recordStartupEvent('expired', package);
+      final error = StateError(
+        'Guest did not produce its first frame within 15 seconds',
       );
+      if (package != null) {
+        String? retainReason =
+            _hasOtherPackageReader(package) ? 'other-reader' : null;
+        final updates = _updates;
+        if (retainReason == null && updates != null) {
+          try {
+            final good = await updates
+                .lastGood(allowActiveFallback: false)
+                .timeout(PocketSession._downloadOnOpenCleanupTimeout);
+            if (good?.versionId == package.versionId) {
+              retainReason = 'verified-last-good';
+            }
+          } on TimeoutException {
+            retainReason = 'last-good-check-timeout';
+          } catch (_) {
+            // No verified healthy pointer. Keep normal package recovery.
+          }
+        }
+        if (!stillWaiting()) return;
+        if (retainReason != null || _hasOtherPackageReader(package)) {
+          _recordStartupEvent(
+            'session-only-failure',
+            package,
+            outcome: retainReason ?? 'other-reader',
+          );
+          _mountTimer?.cancel();
+          _mountTimer = null;
+          _healthTimer?.cancel();
+          _cancelAllAssetGroupTasks();
+          _failWithoutEmbedded(error);
+          return;
+        }
+      }
+      await onError(error);
     });
+    _startupTimer = timer;
+    _recordStartupEvent('armed', package);
   }
 
   Future<void> _onErrorImpl(Object error) async {
-    if (_disposed || _recovering) return;
+    if (_disposed || _recovering || _runtimeInterrupted) return;
     _recovering = true;
     _logCandidateFailure(
       'runtime-recovery',
@@ -625,6 +739,23 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     _healthTimer?.cancel();
     _startupTimer?.cancel();
     _cancelAllAssetGroupTasks();
+    if ((_firstFrameReady || generation == _runtimeRetryGeneration) &&
+        _isFrameBudgetInterruption(error)) {
+      // An interrupted realm needs a fresh runtime. Keep the admitted package
+      // and let the host surface offer an explicit retry of that package.
+      _runtimeInterrupted = true;
+      _firstFrameReady = false;
+      _candidate = null;
+      failure = error;
+      lastError = '$error';
+      stage = 'error';
+      _busy = false;
+      _activeOpenTrace?.markFailure(stage: stage, error: error);
+      _recovering = false;
+      _notifySessionChanged();
+      return;
+    }
+    _runtimeRetryGeneration = null;
     final embeddedFallback = _downloadOnOpen ? null : _embeddedRollbackFallback;
     _embeddedRollbackFallback = null;
     _resetCacheOnHealth = false;
@@ -651,6 +782,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
         return;
       }
       PocketAdmittedPackage? fallback;
+      _recordStartupEvent('fallback-started', failed);
       try {
         fallback = _downloadOnOpen
             ? await _verifiedFallback(failed)
@@ -661,6 +793,11 @@ extension _PocketSessionBridgeAndMount on PocketSession {
       } catch (_) {
         fallback = null;
       }
+      _recordStartupEvent(
+        'fallback-finished',
+        failed,
+        outcome: fallback == null ? 'no-fallback' : 'verified-fallback',
+      );
       if (_downloadOnOpen && fallback == null) {
         _failWithoutEmbedded(error);
         return;
@@ -675,6 +812,15 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     } finally {
       _recovering = false;
     }
+  }
+
+  bool _isFrameBudgetInterruption(Object error) {
+    if (error is! PocketRuntimeException) return false;
+    const prefix = 'Guest: Pocket guest execution interrupted by budget';
+    return error.message.startsWith('$prefix (kind=frame,') ||
+        error.message.startsWith(
+          '$prefix while draining pending jobs (kind=frame,',
+        );
   }
 
   PocketOpenTrace _beginOpenTraceImpl({
@@ -749,6 +895,9 @@ extension _PocketSessionBridgeAndMount on PocketSession {
 
   Future<void> _retryInitializeImpl({PocketLaunchPolicy? launchPolicy}) {
     if (_disposed) return Future<void>.error(StateError('Session is closed'));
+    if (_runtimeInterrupted) {
+      return _runtimeRetry ??= _retryInterruptedRuntime();
+    }
     if (ready && failure == null) return Future<void>.value();
     _healthTimer?.cancel();
     _startupTimer?.cancel();
@@ -762,6 +911,7 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     lastError = null;
     ready = false;
     _firstFrameReady = false;
+    _healthyGeneration = null;
     active = null;
     _candidate = null;
     stage = 'initializing';
@@ -775,5 +925,32 @@ extension _PocketSessionBridgeAndMount on PocketSession {
     rootBundle.evict(config.manifestAsset);
     _notifySessionChanged();
     return initialize(launchPolicy: launchPolicy ?? _launchPolicy);
+  }
+
+  Future<void> _retryInterruptedRuntime() async {
+    try {
+      try {
+        await _promotion;
+      } catch (_) {}
+      if (_disposed) return;
+      await _mount(
+        active,
+        resetCache: _resetCacheOnHealth,
+        embeddedRollbackFallback: _embeddedRollbackFallback,
+        restorePreviousOnFailure: false,
+      );
+      if (_disposed || stage == 'error') return;
+      failure = null;
+      lastError = null;
+      _runtimeRetryGeneration = generation;
+      _runtimeInterrupted = false;
+      // Mounting leaves the prior failure visible until admission succeeds.
+      // Arm the watchdog now that the replacement view can actually start.
+      _watchStartup();
+      _notifySessionChanged();
+    } finally {
+      _runtimeInterrupted = false;
+      _runtimeRetry = null;
+    }
   }
 }
